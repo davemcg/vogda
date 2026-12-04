@@ -18,13 +18,16 @@ suppressPackageStartupMessages({
 # ---------------------------------------------------------
 # 1. Set import paths and metadata
 # ---------------------------------------------------------
+out_se <- 'vogda/eiad_retina_adult_fetal.se.20261204.rds'
+out_table <- 'vogda/eiad_retina_adult_vs_fetal_tx_diff.20261204.rds'
+
 salmon_base <- "salmon_quant/"
 salmon_dirs <- list.dirs(salmon_base, recursive = FALSE)
 
 gtf_path <- '/data/mcgaugheyd/genomes/GRCh38/gencode.v47.primary_assembly.annotation.gtf.gz'
-meta <- '/home/mcgaugheyd/git/EiaD_build/data/2026_05_28_EiaD.meta.tsv.gz'
+meta <- '/home/mcgaugheyd/git/EiaD_build/data/2026_12_04_EiaD.meta.tsv.gz'
 
-sj_h5_path <- "counts/se_sj_human.20261007.hdf5"
+sj_h5_path <- "build_outputs/se_sj_human.20261202.hdf5"
 
 nmeta <- data.table::fread(meta)
 
@@ -291,7 +294,7 @@ sj_topsplice_exon <- sj_topsplice_exon %>%
 # 11. Output Generation & Saving
 # ---------------------------------------------------------
 system("mkdir -p vogda")
-saveRDS(se, file = 'vogda/eiad_retina_adult_fetal.se.20261014.rds')
+saveRDS(se, file = out_se)
 
 
 fdr_threshold <- 0.05
@@ -326,5 +329,5 @@ out <- list(
   sj_count_summary   = sj_count_summary
 )
 
-saveRDS(out, file = 'vogda/eiad_retina_adult_vs_fetal_tx_diff.20261014.rds')
+saveRDS(out, file = out_table)
 message("Done!")
