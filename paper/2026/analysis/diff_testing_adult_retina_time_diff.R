@@ -26,7 +26,7 @@ bp <- MulticoreParam(workers = as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", "3")
 # ---------------------------------------------------------------------------
 salmon_base   <- "salmon_quant/"
 gtf_path      <- "/data/mcgaugheyd/genomes/GRCh38/gencode.v47.primary_assembly.annotation.gtf.gz"
-meta_path     <- "/home/mcgaugheyd/git/EiaD_build/data/2026_11_27_EiaD.meta.tsv.gz"
+meta_path     <- "/home/mcgaugheyd/git/EiaD_build/data/2026_12_04_EiaD.meta.tsv.gz"
 sj_h5_path    <- "build_outputs/se_sj_human.20261202.hdf5/"
 out_dir       <- "vogda"
 stamp         <- format(Sys.Date(), "%Y%m%d")
@@ -45,7 +45,7 @@ dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 # ---------------------------------------------------------------------------
 nmeta <- data.table::fread(meta_path) |> as_tibble()
 names(nmeta)[tolower(names(nmeta)) == "sub_tissue"] <- "sub_tissue"
-names(nmeta)[tolower(names(nmeta)) == "sex"]        <- "sex"
+names(nmeta)[tolower(names(nmeta)) == "sex_predict"]        <- "sex"
 
 # 1a. All retina samples (one row per sample_accession); kept for the
 #     post-hoc sanity check
@@ -62,7 +62,7 @@ all_meta <- nmeta |>
             sample_title             = paste0(unique(sample_title), collapse = ", "),
             .groups = "drop") |>
   mutate(Age_Years = as.numeric(Age_Years))
-
+print(count(all_meta, sub_tissue, Perturbation, sex))
 stopifnot(!anyDuplicated(all_meta$sample_accession))
 
 # 1b. Main analysis cohort
