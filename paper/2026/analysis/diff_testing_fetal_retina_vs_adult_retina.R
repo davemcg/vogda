@@ -1,5 +1,6 @@
 # ============================================================================
-# Differential Transcript & Splice Junction Usage: fetal vs adult retina, controlling for study
+# Differential Transcript & Splice Junction Usage: fetal vs adult retina
+# Unit of replication = STUDY (study x Age pseudobulk), design ~ Age
 # Salmon -> SummarizedExperiment -> edgeR (version 4) pipeline
 # Integrated with Splice Junction Differential Testing (EiaD Splice Diff)
 # ============================================================================
@@ -17,7 +18,7 @@ suppressPackageStartupMessages({
 })
 
 # ---------------------------------------------------------
-# 1. Set import paths and metadata (single source of truth for samples)
+# 1. Paths and sample metadata (single source of truth)
 # ---------------------------------------------------------
 out_se    <- 'vogda/eiad_retina_adult_fetal.se.20261204.rds'
 out_table <- 'vogda/eiad_retina_adult_vs_fetal_tx_diff.20261204.rds'
@@ -45,7 +46,7 @@ nmeta_filter <- nmeta %>%
             sample_title  =  paste0(unique(sample_title), collapse = ', ')) |>
   ungroup()
 
-# --- Single, explicit definition of Age (used for BOTH transcript and SJ analyses)
+# --- Single, explicit definition of Age
 message("Age x Source before recoding:")
 print(table(nmeta_filter$Age, nmeta_filter$Source, useNA = "always"))
 
@@ -78,8 +79,46 @@ nmeta_filter <- nmeta_filter[have_salmon & have_sj, ]
 nmeta_filter$study_accession <- factor(tolower(nmeta_filter$study_accession))
 nmeta_filter$Age <- factor(nmeta_filter$Age, levels = c("Adult", "Fetal"))
 
-message("Study x Age:")
+message("Study x Age (samples):")
 print(table(nmeta_filter$study_accession, nmeta_filter$Age))
+
+# ---------------------------------------------------------
+# 1b. Study x Age pseudobulk definition (shared by all analyses)
+# ---------------------------------------------------------
+nmeta_filter$pb_id <- paste(nmeta_filter$study_accession, nmeta_filter$Age, sep = "__")
+
+pb_meta <- nmeta_filter |>
+  group_by(pb_id, study_accession, Age) |>
+  summarise(n_samples = n(),
+            sample_accessions = paste(sample_accession, collapse = ","),
+            .groups = "drop") |>
+  as.data.frame()
+rownames(pb_meta) <- pb_meta$pb_id
+pb_meta$Age <- factor(pb_meta$Age, levels = c("Adult", "Fetal"))
+
+message("Pseudobulk units per Age group (studies):")
+print(table(pb_meta$Age))
+stopifnot(all(table(pb_meta$Age) >= 3))
+
+# sample x pseudobulk indicator matrix: mat %*% pb_ind sums samples within study x Age
+pb_ind <- sapply(pb_meta$pb_id, function(i) as.numeric(nmeta_filter$pb_id == i))
+rownames(pb_ind) <- nmeta_filter$sample_accession
+colnames(pb_ind) <- pb_meta$pb_id
+
+pb_sum <- function(mat) {
+  stopifnot(identical(colnames(mat), rownames(pb_ind)))
+  mat <- as.matrix(mat)
+  out <- mat %*% pb_ind
+  colnames(out) <- colnames(pb_ind)
+  out
+}
+
+# Single design for all pseudobulk analyses
+design <- model.matrix(~ Age, data = pb_meta)
+colnames(design) <- make.names(colnames(design))
+coef_of_interest <- grep("^Age", colnames(design), value = TRUE)
+stopifnot(length(coef_of_interest) == 1L, qr(design)$rank == ncol(design))
+message("Testing coefficient: ", coef_of_interest, " (positive = higher in Fetal)")
 
 # ---------------------------------------------------------
 # 2. Read in transcript counts / bootstraps using catchSalmon
@@ -88,78 +127,68 @@ y <- catchSalmon(file.path(salmon_base, nmeta_filter$sample_accession))
 colnames(y$counts) <- nmeta_filter$sample_accession
 
 # ---------------------------------------------------------
-# 3. Extract Transcript Annotations & Build Transcript SE
+# 3. Transcript annotations & SEs (sample-level and pseudobulk)
 # ---------------------------------------------------------
 anno <- data.table::fread(file.path(salmon_base, nmeta_filter$sample_accession[1], "quant.sf"))
 anno$Gene       <- sapply(anno$Name, function(x) strsplit(x, '\\|')[[1]][6])
 anno$GeneID     <- sapply(anno$Name, function(x) strsplit(x, '\\|')[[1]][2])
 anno$Transcript <- sapply(anno$Name, function(x) strsplit(x, '\\|')[[1]][1])
+stopifnot(!anyNA(anno$GeneID), identical(anno$Name, rownames(y$counts)))
 
+tx_rowdata <- DataFrame(
+  TXNAME = anno$Transcript,
+  GENEID = anno$GeneID,
+  Gene   = anno$Gene,
+  Length = anno$Length,
+  EffectiveLength = anno$EffectiveLength
+)
+
+# Sample-level SE (kept for reference / downstream use)
 se <- SummarizedExperiment(
   assays = list(counts = y$counts / y$annotation$Overdispersion,
                 raw_counts = y$counts),
-  rowData = DataFrame(
-    TXNAME = anno$Transcript,
-    GENEID = anno$GeneID,
-    Gene   = anno$Gene,
-    Length = anno$Length,
-    EffectiveLength = anno$EffectiveLength
-  ),
+  rowData = tx_rowdata,
   colData = S4Vectors::DataFrame(nmeta_filter)
 )
 
-# Transcript fraction calculation
-counts_mat <- assays(se)$raw_counts
-eff_len    <- rowData(se)$EffectiveLength
+# Pseudobulk counts: overdispersion-scaled (for testing) and raw (for fractions)
+pb_scaled <- pb_sum(assay(se, "counts"))
+pb_raw    <- pb_sum(assay(se, "raw_counts"))
 
-length_adjusted_counts <- counts_mat / eff_len
-gene_totals            <- rowsum(length_adjusted_counts, group = rowData(se)$GENEID)
-gene_totals_aligned    <- gene_totals[rowData(se)$GENEID, ]
+# Transcript fractions at pseudobulk level (each study contributes equally downstream)
+length_adj    <- pb_raw / tx_rowdata$EffectiveLength
+gene_totals   <- rowsum(length_adj, group = tx_rowdata$GENEID)
+tx_frac_pb    <- length_adj / gene_totals[tx_rowdata$GENEID, ]
+tx_frac_pb[is.nan(tx_frac_pb)] <- 0
 
-transcript_fractions <- length_adjusted_counts / gene_totals_aligned
-transcript_fractions[is.nan(transcript_fractions)] <- 0
-
-assay(se, "tx_fraction") <- transcript_fractions
-stopifnot(!anyNA(rowData(se)$GENEID))
-
-# ---------------------------------------------------------
-# 4. Transcript Filtering (Expressed & Multi-isoform genes)
-# ---------------------------------------------------------
-keep_expr <- filterByExpr(se, group = se$Age)
-se_filter <- se[keep_expr, ]
-
-tx_per_gene    <- table(rowData(se_filter)$GENEID)
-multi_tx_genes <- names(tx_per_gene)[tx_per_gene >= 2]
-se_filter      <- se_filter[rowData(se_filter)$GENEID %in% multi_tx_genes, ]
-
-message("Retained ", nrow(se_filter), " transcripts across ",
-        length(unique(rowData(se_filter)$GENEID)), " multi-isoform genes")
+se_pb <- SummarizedExperiment(
+  assays = list(counts = pb_scaled, raw_counts = pb_raw, tx_fraction = tx_frac_pb),
+  rowData = tx_rowdata,
+  colData = S4Vectors::DataFrame(pb_meta)
+)
 
 # ---------------------------------------------------------
-# 5. Normalize & Design Matrix (Transcript Analysis)
+# 4. Transcript filtering (expressed & multi-isoform genes) on pseudobulk
 # ---------------------------------------------------------
-dge    <- normLibSizes(se_filter)
-design <- model.matrix(~ study_accession + Age, data = colData(se_filter))
-colnames(design) <- make.names(colnames(design))
-coef_of_interest  <- grep("^Age", colnames(design), value = TRUE)
-stopifnot(length(coef_of_interest) == 1L)
-message("Testing coefficient: ", coef_of_interest)
+dge_all <- DGEList(counts = pb_scaled, genes = as.data.frame(tx_rowdata))
 
-qr_d <- qr(design)
-stopifnot(qr_d$rank == ncol(design))
+keep_expr   <- filterByExpr(dge_all, design = design)
+tx_per_gene <- table(tx_rowdata$GENEID[keep_expr])
+multi_genes <- names(tx_per_gene)[tx_per_gene >= 2]
+keep_tx     <- keep_expr & tx_rowdata$GENEID %in% multi_genes
+
+dge <- dge_all[keep_tx, , keep.lib.sizes = FALSE]
+message("Retained ", nrow(dge), " transcripts across ",
+        length(unique(dge$genes$GENEID)), " multi-isoform genes")
 
 # ---------------------------------------------------------
-# 6. Transcript Dispersion & QL Fit / DTU Analysis
+# 5/6. Normalize, dispersion, QL fit, DTU (diffSpliceDGE)
 # ---------------------------------------------------------
+dge <- normLibSizes(dge)
 dge <- estimateDisp(dge, design)
 fit <- glmQLFit(dge, design, robust = TRUE)
 
-sp <- diffSpliceDGE(
-  fit,
-  coef   = coef_of_interest,
-  geneid = "GENEID",
-  exonid = "TXNAME"
-)
+sp <- diffSpliceDGE(fit, coef = coef_of_interest, geneid = "GENEID", exonid = "TXNAME")
 
 topsplice_simes <- topSpliceDGE(sp, test = "Simes", number = Inf)
 topsplice_gene  <- topSpliceDGE(sp, test = "gene",  number = Inf)
@@ -172,40 +201,30 @@ qlf_tx <- glmQLFTest(fit, coef = coef_of_interest)
 tx_de  <- topTags(qlf_tx, n = Inf, sort.by = "PValue")$table
 
 # ---------------------------------------------------------
-# 7b. Gene-level DE with length offsets
-#     (tximport/edgeR "average transcript length" approach; guards against
-#      isoform-switching-driven artifactual gene DE)
+# 7b. Gene-level DE on study x Age pseudobulk
+#     lengthScaledTPM counts guard against isoform-switching length artifacts
+#     (offsets do not aggregate cleanly across samples)
 # ---------------------------------------------------------
 quant_files <- file.path(salmon_base, nmeta_filter$sample_accession, "quant.sf")
 names(quant_files) <- nmeta_filter$sample_accession
 
-# anno$Name = full pipe-delimited ID as it appears in quant.sf
 tx2gene <- data.frame(TXNAME = anno$Name, GENEID = anno$GeneID)
 
 txi <- tximport(quant_files, type = "salmon", tx2gene = tx2gene,
-                countsFromAbundance = "no", txOut = FALSE)
+                countsFromAbundance = "lengthScaledTPM", txOut = FALSE)
 stopifnot(identical(colnames(txi$counts), as.character(nmeta_filter$sample_accession)))
 
-cts     <- txi$counts
-normMat <- txi$length
-normMat <- normMat / exp(rowMeans(log(normMat)))
-normCts <- cts / normMat
-eff_lib <- calcNormFactors(normCts) * colSums(normCts)
-normMat <- sweep(normMat, 2, eff_lib, "*")
-normMat <- log(normMat)
+gene_pb <- pb_sum(txi$counts)
 
 gene_lookup <- unique(data.frame(GeneID = anno$GeneID, Gene = anno$Gene))
 gene_lookup <- gene_lookup[!duplicated(gene_lookup$GeneID), ]
 
-dge_g <- DGEList(cts, genes = gene_lookup[match(rownames(cts), gene_lookup$GeneID), ])
-dge_g <- scaleOffset(dge_g, normMat)
-
-keep_g <- filterByExpr(dge_g, design = design)
-dge_g  <- dge_g[keep_g, ]
-
-dge_g   <- estimateDisp(dge_g, design)
-fit_g   <- glmQLFit(dge_g, design, robust = TRUE)
-qlf_g   <- glmQLFTest(fit_g, coef = coef_of_interest)
+dge_g <- DGEList(gene_pb, genes = gene_lookup[match(rownames(gene_pb), gene_lookup$GeneID), ])
+dge_g <- dge_g[filterByExpr(dge_g, design = design), , keep.lib.sizes = FALSE]
+dge_g <- normLibSizes(dge_g)
+dge_g <- estimateDisp(dge_g, design)
+fit_g <- glmQLFit(dge_g, design, robust = TRUE)
+qlf_g <- glmQLFTest(fit_g, coef = coef_of_interest)
 gene_de <- topTags(qlf_g, n = Inf, sort.by = "PValue")$table
 
 # ============================================================================
@@ -213,32 +232,28 @@ gene_de <- topTags(qlf_g, n = Inf, sort.by = "PValue")$table
 # ============================================================================
 message("Subsetting SJ object to analysis samples...")
 
-# `sj` was loaded in Section 1.
 sj_sub <- sj[, match(nmeta_filter$sample_accession, colData(sj)$sample_accession)]
 stopifnot(identical(as.character(colData(sj_sub)$sample_accession),
                     as.character(nmeta_filter$sample_accession)))
 
-# Overwrite SJ-object metadata with the single authoritative definitions
 colData(sj_sub)$Age             <- nmeta_filter$Age
 colData(sj_sub)$study_accession <- nmeta_filter$study_accession
 colnames(sj_sub)                <- nmeta_filter$sample_accession
 
-# ---- Junction filtering parameters (retina-only denominators) ----
+# ---- Junction filtering parameters (sample-level, retina-only denominators) ----
 min_reads_ann   <- 5L
 min_frac_ann    <- 0.10
 min_reads_nov   <- 5L
 min_frac_nov    <- 0.25
-min_reads_study <- 5L     # per-study "seen" threshold (was 3L, inconsistent with comment)
+min_reads_study <- 5L
 min_studies_nov <- 3L     # novel junctions must be seen in MORE than this many studies
 
 sj_mat    <- assay(sj_sub, "counts")
 annot_vec <- rowData(sj_sub)$annot
 n_samp    <- ncol(sj_mat)
 
-# Cutoff 1: Annotated junctions
 ann_keep <- annot_vec == 1L & (rowSums(sj_mat >= min_reads_ann) >= min_frac_ann * n_samp)
 
-# Cutoff 2: Novel junctions
 study_seen <- vapply(
   split(seq_len(n_samp), colData(sj_sub)$study_accession),
   function(ix) rowSums(sj_mat[, ix, drop = FALSE] >= min_reads_study) > 0L,
@@ -250,15 +265,14 @@ nov_keep <- annot_vec == 0L &
   (rowSums(sj_mat >= min_reads_nov) >= min_frac_nov * n_samp) &
   (n_studies_seen > min_studies_nov)
 
-keep_sj_rows <- ann_keep | nov_keep
-sj_sub <- sj_sub[keep_sj_rows, ]
+sj_sub <- sj_sub[ann_keep | nov_keep, ]
 message("Retained ", sum(rowData(sj_sub)$annot == 1L), " annotated + ",
-        sum(rowData(sj_sub)$annot == 0L), " novel junctions (retina samples only; n=", n_samp, ")")
+        sum(rowData(sj_sub)$annot == 0L), " novel junctions (n=", n_samp, " samples)")
 
 # ---------------------------------------------------------
 # Annotate junctions with transcripts: EXACT intron match only
 # ---------------------------------------------------------
-stopifnot(file.exists(gtf_path))   # no silent skipping
+stopifnot(file.exists(gtf_path))
 message("Annotating splice junctions with transcripts (exact intron match)...")
 
 txdb         <- txdbmaker::makeTxDbFromGFF(file = gtf_path, format = "gtf")
@@ -268,7 +282,7 @@ flat_introns$transcript_id <- names(flat_introns)
 
 sj_rd  <- rowData(sj_sub)
 sj_str <- as.character(sj_rd$strand)
-sj_str[!sj_str %in% c("+", "-")] <- "*"      # unstranded/undefined -> "*"
+sj_str[!sj_str %in% c("+", "-")] <- "*"
 
 sj_gr <- GRanges(
   seqnames = sj_rd$chr,
@@ -276,10 +290,8 @@ sj_gr <- GRanges(
   strand   = sj_str
 )
 
-# Exact-boundary match; strand "*" junctions match either strand
 olaps <- GenomicRanges::findOverlaps(sj_gr, flat_introns, type = "equal", ignore.strand = FALSE)
 
-# Coordinate-convention sanity check: nearly all ANNOTATED junctions should match exactly
 ann_idx    <- which(sj_rd$annot == 1L)
 frac_match <- mean(ann_idx %in% queryHits(olaps))
 message(sprintf("%.1f%% of annotated junctions matched an intron exactly", 100 * frac_match))
@@ -298,49 +310,34 @@ rowData(sj_sub)$N_TRANSCRIPTS <- 0L
 rowData(sj_sub)$N_TRANSCRIPTS[as.integer(names(tx_by_sj))] <- lengths(tx_by_sj)
 
 # ============================================================================
-# 9. Junction DGE modeling (sample set already harmonized in Section 1)
+# 9. Junction DGE on study x Age pseudobulk
 # ============================================================================
-# Remove junctions without gene annotation
 sj_sub <- sj_sub[!is.na(rowData(sj_sub)$GENEID) & rowData(sj_sub)$GENEID != "", ]
 
 n_multi <- sum(grepl(",", rowData(sj_sub)$GENEID))
 if (n_multi > 0) message(n_multi, " junctions have multi-gene GENEID; consider excluding.")
 
-# Realize filtered counts in memory for edgeR
-dge_sj <- edgeR::DGEList(
-  counts = as.matrix(assay(sj_sub, "counts")),
-  genes  = as.data.frame(rowData(sj_sub))
-)
+sj_pb <- pb_sum(assay(sj_sub, "counts"))
 
-design_sj <- model.matrix(~ study_accession + Age, data = colData(sj_sub))
-colnames(design_sj) <- make.names(colnames(design_sj))
-stopifnot(qr(design_sj)$rank == ncol(design_sj))
-coef_sj <- grep("^Age", colnames(design_sj), value = TRUE)
-stopifnot(length(coef_sj) == 1L, identical(coef_sj, coef_of_interest))
+dge_sj <- edgeR::DGEList(counts = sj_pb, genes = as.data.frame(rowData(sj_sub)))
 
-keep_sj_expr <- edgeR::filterByExpr(dge_sj, design = design_sj)
+keep_sj_expr <- edgeR::filterByExpr(dge_sj, design = design)
 dge_sj       <- dge_sj[keep_sj_expr, , keep.lib.sizes = FALSE]
 dge_sj       <- edgeR::normLibSizes(dge_sj)
 
-dge_sj <- edgeR::estimateDisp(dge_sj, design_sj)
-fit_sj <- edgeR::glmQLFit(dge_sj, design_sj, robust = TRUE)
+dge_sj <- edgeR::estimateDisp(dge_sj, design)
+fit_sj <- edgeR::glmQLFit(dge_sj, design, robust = TRUE)
 
-# Differential Splice Junction Testing
-sp_sj <- edgeR::diffSpliceDGE(
-  fit_sj,
-  coef   = coef_sj,
-  geneid = "GENEID",
-  exonid = "jid"
-)
+sp_sj <- edgeR::diffSpliceDGE(fit_sj, coef = coef_of_interest, geneid = "GENEID", exonid = "jid")
 
 sj_topsplice_exon  <- edgeR::topSpliceDGE(sp_sj, test = "exon",  number = Inf)
 sj_topsplice_gene  <- edgeR::topSpliceDGE(sp_sj, test = "gene",  number = Inf)
 sj_topsplice_simes <- edgeR::topSpliceDGE(sp_sj, test = "Simes", number = Inf)
 
 # ---------------------------------------------------------
-# 10. Splice Junction Group-Level Summary Metrics
+# 10. Junction group-level summaries (means across STUDY-level pseudobulk units)
 # ---------------------------------------------------------
-group_vec_sj <- colData(sj_sub)$Age
+group_vec_sj <- pb_meta$Age
 
 cpm_mat_sj <- edgeR::cpm(dge_sj)
 cpm_by_group <- vapply(
@@ -369,23 +366,22 @@ sj_topsplice_exon <- sj_topsplice_exon %>%
   left_join(sj_count_summary, by = "jid")
 
 # ---------------------------------------------------------
-# 11. Output Generation & Saving
+# 11. Output generation & saving
 # ---------------------------------------------------------
 system("mkdir -p vogda")
-saveRDS(se, file = out_se)
+saveRDS(list(se_sample = se, se_pb = se_pb), file = out_se)
 
 fdr_threshold   <- 0.05
 lfc_threshold   <- log2(1.5)   # gene-level |log2FC| to call "DE"
 dfrac_threshold <- 0.10        # max |Δ transcript fraction| within a gene to call "DTU"
 
-# --- Δ transcript fraction per transcript / per gene (descriptive effect size) ---
-grp  <- se_filter$Age
-frac <- assay(se_filter, "tx_fraction")
+# --- Δ transcript fraction: mean across STUDY-level units (equal weight per study) ---
+frac_kept <- tx_frac_pb[keep_tx, , drop = FALSE]
 tx_delta <- tibble(
-  TXNAME           = rowData(se_filter)$TXNAME,
-  GENEID           = rowData(se_filter)$GENEID,
-  mean_frac_Adult  = rowMeans(frac[, grp == "Adult", drop = FALSE]),
-  mean_frac_Fetal  = rowMeans(frac[, grp == "Fetal", drop = FALSE])
+  TXNAME           = dge$genes$TXNAME,
+  GENEID           = dge$genes$GENEID,
+  mean_frac_Adult  = rowMeans(frac_kept[, pb_meta$Age == "Adult", drop = FALSE]),
+  mean_frac_Fetal  = rowMeans(frac_kept[, pb_meta$Age == "Fetal", drop = FALSE])
 ) |>
   mutate(delta_frac = mean_frac_Fetal - mean_frac_Adult)
 
@@ -429,6 +425,8 @@ out <- list(
   sj_topsplice_simes = sj_topsplice_simes,
   sj_count_summary   = sj_count_summary,
   sample_table       = nmeta_filter,
+  pb_meta            = pb_meta,
+  design             = design,
   thresholds         = list(fdr = fdr_threshold, lfc = lfc_threshold, dfrac = dfrac_threshold)
 )
 
