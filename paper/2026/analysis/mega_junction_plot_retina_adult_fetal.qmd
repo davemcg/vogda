@@ -41,23 +41,23 @@ suppressMessages({
 # Load Data
 ## Load EiaD Gene Counts (cpm)
 ```{r}
-cts <- loadHDF5SummarizedExperiment("~/data/vogda/eiad/se_h5/se_gene_cpm_human.20261013.hdf5/")
+cts <- loadHDF5SummarizedExperiment("~/data/vogda/eiad/se_h5/se_gene_cpm_human.20261202.hdf5/")
 ```
 
 ## Load EiaD Exon Counts (cpm)
 ```{r}
-exon <- loadHDF5SummarizedExperiment("~/data/vogda/eiad/se_h5/se_exon_cpm_human.20261015.hdf5/")
+exon <- loadHDF5SummarizedExperiment("~/data/vogda/eiad/se_h5/se_exon_cpm_human.20261202.hdf5/")
 row.names(exon) <- gsub("ENSE\\d+\\.\\d+:","", row.names(exon))
 ```
 
 ## Load Eiad Splice Junction (SJ) Counts (cpm)
 ```{r}
-sj <- loadHDF5SummarizedExperiment("~/data/vogda/eiad/se_h5/se_sj_human.20261007.hdf5/")
+sj <- loadHDF5SummarizedExperiment("~/data/vogda/eiad/se_h5/se_sj_human.20261202.hdf5/")
 ```
 
 ## Load Retina Adult vs Retina Fetal Diff Testing
 ```{r}
-diff <- readRDS('data/eiad_retina_adult_vs_fetal_tx_diff.20261014.rds')
+diff <- readRDS('data/eiad_retina_adult_vs_fetal_tx_diff.20261204.rds')
 ```
 
 # Top Splicing Diff 
