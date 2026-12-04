@@ -6,7 +6,6 @@
 # ============================================================================
 
 suppressPackageStartupMessages({
-  library(tidyverse)
   library(data.table)
   library(edgeR)
   library(limma)
@@ -16,9 +15,10 @@ suppressPackageStartupMessages({
   library(GenomicFeatures)
   library(GenomicRanges)
   library(BiocParallel)
+  library(tidyverse)
 })
 
-bp <- MulticoreParam(workers = min(length(studies), as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", "3"))))
+bp <- MulticoreParam(workers = as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", "3")))
 
 
 # ---------------------------------------------------------------------------
@@ -170,8 +170,9 @@ message("Gene DE: ", sum(gene_de$FDR < fdr_threshold), " genes at FDR<", fdr_thr
 lcpm_gene <- cpm(gene_res$dge, log = TRUE)
 lcpm_adj  <- removeBatchEffect(lcpm_gene,
                                batch  = meta_df$study_accession,
-                               batch2 = meta_df$sex)
-plotMDS(lcpm_adj, pch = 16, col = as.integer(meta_df$study_accession))
+                               batch2 = meta_df$sex,
+							   design = model.matrix(~ age_decade, meta_df))
+#plotMDS(lcpm_adj, pch = 16, col = as.integer(meta_df$study_accession))
 
 # ---------------------------------------------------------------------------
 # 5. Robustness: per-study slopes and leave-one-study-out
@@ -183,7 +184,7 @@ per_study <- bplapply(studies, function(s) {
   f <- if (nlevels(droplevels(m$sex)) > 1) ~ sex + age_decade else ~ age_decade
   r <- run_edger_age(gene_counts[, rownames(m)], gene_info, m, formula = f)
   r$table |> select(GENEID, logFC, FDR) |> mutate(study = s)
-}) |> bind_rows()
+}, BPPARAM = bp) |> bind_rows()
 
 per_study_wide <- per_study |>
   pivot_wider(names_from = study, values_from = c(logFC, FDR))
@@ -192,7 +193,7 @@ loso <- bplapply(studies, function(s) {
   m <- meta_df[meta_df$study_accession != s, ]
   r <- run_edger_age(gene_counts[, rownames(m)], gene_info, m)
   r$table |> select(GENEID, logFC, FDR) |> mutate(left_out = s)
-}) |> bind_rows()
+}, BPPARAM = bp) |> bind_rows()
 
 loso_summary <- loso |>
   inner_join(gene_de |> select(GENEID, logFC_full = logFC), by = "GENEID") |>
@@ -205,7 +206,7 @@ print(loso_summary)
 
 direction_consistent <- per_study |>
   group_by(GENEID) |>
-  summarise(all_same_sign = n_distinct(sign(logFC)) == 1L, .groups = "drop")
+  summarise(all_same_sign = n() == length(studies) && n_distinct(sign(logFC)) == 1L)
 gene_de <- gene_de |> left_join(direction_consistent, by = "GENEID")
 
 # ---------------------------------------------------------------------------
@@ -276,7 +277,7 @@ if (file.exists(gtf_path)) {
   flat_introns <- unlist(GenomicFeatures::intronsByTranscript(txdb, use.names = TRUE))
   flat_introns$transcript_id <- names(flat_introns)
   sj_gr <- GRanges(sj_genes$chr, IRanges(sj_genes$start, sj_genes$end), sj_genes$strand)
-  ol    <- findOverlaps(sj_gr, flat_introns, ignore.strand = FALSE)
+  ol    <- findOverlaps(sj_gr, flat_introns, type = 'equal', ignore.strand = FALSE)
   txs   <- tapply(flat_introns$transcript_id[subjectHits(ol)], queryHits(ol),
                   function(x) paste(unique(x), collapse = ","))
   sj_genes$TRANSCRIPT_ID <- NA_character_
@@ -298,7 +299,8 @@ sj_topsplice_simes <- topSpliceDGE(sp_sj, test = "Simes", number = Inf)
 
 lcpm_sj   <- cpm(dge_sj, log = TRUE)
 lcpm_sj_a <- removeBatchEffect(lcpm_sj, batch = meta_df$study_accession,
-                               batch2 = meta_df$sex)
+                               batch2 = meta_df$sex,
+							   design = model.matrix(~ age_decade, meta_df))
 sj_count_summary <- tibble(
   jid         = dge_sj$genes$jid,
   mean_cpm    = rowMeans(cpm(dge_sj)),
@@ -400,7 +402,7 @@ p_score <- ggplot(score_df, aes(Age_Years, score, colour = group, shape = study_
        title = "Directional sanity check on held-out samples",
        subtitle = "Descriptive only; confounded with study/region; main cohort is in-sample") +
   theme_bw()
-print(p_score)
+#print(p_score)
 ggsave(file.path(out_dir, paste0("heldout_signature_score.", stamp, ".pdf")),
        p_score, width = 8, height = 5)
 
