@@ -229,19 +229,17 @@ mega_maker <- function(jid_of_interest,
 
   ctx <- supeRwig:::build_context(
     se_dir = '~/data/vogda/eiad/EiaD_2026_hdf5/',
-    sj_se_dir  = '~/data/vogda/eiad/se_h5/se_sj_human.20261007.hdf5/',
+    sj_se_dir  = '~/data/vogda/eiad/se_h5/se_sj_human.20261202.hdf5/',
     bigwig_base = '~/data/vogda/eiad/bigwig/',
     anno_fst = '~/git/EiaD_build/data/gencode.v48.primary_assembly.annotation.table.fst',
     bigwig_ext = '.bw',
     n_workers = 10
   )
   # only keep retina
-  ctx$eiad_meta <- ctx$eiad_meta |> dplyr::filter(Tissue == 'Retina',
-                                                  Sub_Tissue != 'Endothelial' | is.na(Sub_Tissue),
-                                                  study_accession != 'SRP287152')
+  ctx$eiad_meta <- ctx$eiad_meta |> dplyr::filter(Tissue == 'Retina')
   # SRP287152 has some poor quality samples
   # only keep ref junctions
-  ctx$sj_row_meta <- ctx$sj_row_meta[SummarizedExperiment::rowData(ctx$sj_se)$annot == 1,]
+  #ctx$sj_row_meta <- ctx$sj_row_meta[SummarizedExperiment::rowData(ctx$sj_se)$annot == 1,]
   # rename fetal data
   ctx$eiad_meta$Age[is.na(ctx$eiad_meta$Age)] <- ctx$eiad_meta$Source[is.na(ctx$eiad_meta$Age)]
 
