@@ -1,0 +1,244 @@
+---
+title: "Adult Retina Time Series"
+author: "David McGaughey"
+date: today
+format:
+  html:
+    theme: flatly
+    toc: true
+    code-fold: false
+    embed-resources: true
+execute:
+  message: false
+  warning: false
+  fig-width: 8
+  fig-height: 6
+  fig-dpi: 300
+  error: true
+  cache: false
+knitr:
+  opts_chunk:
+    collapse: true
+    comment: "#>"
+---
+
+# Setup
+```{r setup}
+suppressMessages({
+  library(SummarizedExperiment)
+  library(HDF5Array)
+  library(data.table)
+  library(patchwork)
+  library(supeRwig)
+  library(tidyverse)   # last, so dplyr verbs win masking conflicts
+})
+
+fdr_threshold <- 0.05
+lfc_min       <- 0.1     # logFC is per DECADE of age (log2 scale)
+```
+
+# Load Data
+## EiaD gene CPM (for display only)
+```{r load-cts}
+cts <- loadHDF5SummarizedExperiment("~/data/vogda/eiad/se_h5/se_gene_cpm_human.20261202.hdf5/")
+```
+
+## Adult retina age-association results
+```{r load-diff}
+time_diff <- readRDS("data/eiad_retina_adult_age.diff.20261204.rds")
+names(time_diff)
+```
+
+Display samples are restricted to exactly the cohort used in the model, so
+plots match the statistics (the old filter included samples that were
+dropped from the analysis).
+
+```{r subset-cts}
+# assumes colData(cts) has sample_accession; adjust if named differently
+stopifnot("sample_accession" %in% colnames(colData(cts)))
+model_samples <- time_diff$sample_meta$sample_accession
+retina_cts <- cts[, cts$sample_accession %in% model_samples]
+retina_cts <- retina_cts[, match(model_samples, retina_cts$sample_accession)]
+stopifnot(ncol(retina_cts) == length(model_samples))
+```
+
+# 1. Cohort
+Three informative studies, one sample per donor, after dropping studies with
+no within-study age variation.
+
+```{r cohort}
+sm <- time_diff$sample_meta
+sm |> count(study_accession, sex)
+table(sm$study_accession, cut(sm$Age_Years, c(0, 40, 60, 70, 80, 100)))
+
+sm |>
+  ggplot(aes(Age_Years, fill = study_accession)) +
+  geom_histogram(binwidth = 5, colour = "white") +
+  labs(x = "Age (years)", y = "Samples", fill = "Study") +
+  theme_bw()
+```
+
+# 2. Gene-level age association
+Coefficient is log2 fold change **per decade**. Total change across a
+40 to 90 year span is roughly `logFC * 5`.
+
+```{r gene-summary}
+gd <- time_diff$gene_de |>
+  mutate(sig      = FDR < fdr_threshold,
+         dir      = if_else(logFC > 0, "up with age", "down with age"),
+         log2_40_90 = logFC * 5,
+         fc_40_90   = 2^log2_40_90)
+
+tibble(
+  genes_tested        = nrow(gd),
+  sig_fdr             = sum(gd$sig),
+  sig_fdr_and_lfc     = sum(gd$sig & abs(gd$logFC) > lfc_min),
+  up                  = sum(gd$sig & gd$logFC > 0),
+  down                = sum(gd$sig & gd$logFC < 0)
+)
+
+gd |>
+  filter(sig, abs(logFC) > lfc_min) |>
+  arrange(PValue) |>
+  select(Gene, GENEID, logFC, fc_40_90, logCPM, FDR, all_same_sign) |>
+  head(40)
+```
+
+## Calibration: is the signal real, and are p-values sane?
+A flat histogram with a spike near 0 is healthy; skew toward 1 or a very broad
+inflation means confounding or a model problem.
+
+```{r calibration}
+p1 <- ggplot(gd, aes(PValue)) +
+  geom_histogram(breaks = seq(0, 1, 0.05), colour = "white") +
+  labs(title = "P-value distribution") + theme_bw()
+
+p2 <- gd |>
+  arrange(PValue) |>
+  mutate(expected = -log10(ppoints(n())), observed = -log10(PValue)) |>
+  ggplot(aes(expected, observed)) +
+  geom_point(size = 0.5) + geom_abline(colour = "red") +
+  labs(title = "QQ plot", x = "-log10 expected", y = "-log10 observed") +
+  theme_bw()
+
+p1 + p2
+```
+
+## Volcano
+```{r volcano}
+gd |>
+  ggplot(aes(logFC, -log10(PValue), colour = sig & abs(logFC) > lfc_min)) +
+  geom_point(size = 0.6, alpha = 0.6) +
+  scale_colour_manual(values = c("grey70", "firebrick"), guide = "none") +
+  labs(x = "log2 fold change per decade", y = "-log10 P") +
+  theme_bw()
+```
+
+
+# 4. Held-out directional sanity check
+Descriptive only. SRP331221 (young) and SRP107937 (old, peripheral) were never
+used in model fitting, but they are confounded with study and region, and the
+main-cohort points are in-sample (circular). Expect the young study at the low
+end and the old study at or above the main-cohort range.
+
+```{r heldout}
+time_diff$heldout_score_summary
+hs <- time_diff$heldout_scores
+
+hs |>
+  ggplot(aes(Age_Years, score, colour = group, shape = study_accession)) +
+  geom_point(size = 2.5, alpha = 0.8) +
+  labs(x = "Age (years)", y = "Age-signature score (up minus down)") +
+  theme_bw()
+
+# main-cohort within-study association (in-sample reference)
+hs |>
+  filter(group == "main_cohort (in-sample)") |>
+  group_by(study_accession) |>
+  summarise(spearman_age = cor(score, Age_Years, method = "spearman"), .groups = "drop")
+```
+
+
+
+# 7. Single-gene views
+Raw log2 CPM against age with a per-study fit (the model uses one common
+slope with study-specific intercepts). Annotation shows the model estimate and
+the per-study estimates, so you can see whether all three agree.
+
+```{r plot-fn}
+plot_gene <- function(gene, heldout = FALSE) {
+  idx <- which(rowData(cts)$gene_name == gene)
+  stopifnot(length(idx) == 1)
+
+  main_ids <- time_diff$sample_meta$sample_accession
+  ho_meta  <- time_diff$heldout_meta |> select(sample_accession, ho_group = group)
+
+  keep_ids <- if (heldout) c(main_ids, ho_meta$sample_accession) else main_ids
+  sub_cts  <- cts[, cts$sample_accession %in% keep_ids]
+
+  cdata <- as.data.frame(colData(sub_cts))
+  cdata$cpm <- as.numeric(assay(sub_cts)[idx, ])
+  cdata <- cdata |>
+    left_join(ho_meta, by = "sample_accession") |>
+    mutate(Age_Years = as.numeric(Age_Years),
+           set = if_else(sample_accession %in% main_ids, "model cohort",
+                         paste0("held out: ", ho_group)))
+
+  res <- gd |> filter(Gene == gene)
+  ps1 <- ps |> filter(GENEID %in% res$GENEID) |>
+    select(all_of(lfc_cols)) |>
+    pivot_longer(everything(), names_to = "study", values_to = "logFC") |>
+    mutate(study = sub("logFC_", "", study))
+
+  sub <- if (nrow(res) == 1)
+    sprintf("model logFC/decade = %.3f, FDR = %.2g", res$logFC, res$FDR) else "not tested"
+
+  main_df <- filter(cdata, set == "model cohort")
+  ho_df   <- filter(cdata, set != "model cohort")
+
+  p_pts <- ggplot(main_df, aes(Age_Years, log2(cpm + 1), colour = study_accession)) +
+    geom_point(alpha = 0.7) +
+    geom_smooth(method = "lm", se = FALSE) +          # fit on model cohort only
+    labs(title = gene, subtitle = sub, x = "Age (years)",
+         y = "log2(CPM + 1)", colour = "Study") +
+    theme_bw()
+
+  if (heldout && nrow(ho_df) > 0) {
+    p_pts <- p_pts +
+      geom_point(data = ho_df, aes(shape = set), size = 2.5, stroke = 1,
+                 fill = NA, alpha = 0.9) +
+      scale_shape_manual(values = c(0, 1, 2, 5, 6), name = "Held out (not fitted)")
+  }
+
+  p_for <- ps1 |>
+    ggplot(aes(logFC, study)) +
+    geom_vline(xintercept = 0, colour = "grey60") +
+    geom_point(size = 3) +
+    labs(x = "logFC per decade (per-study fit)", y = NULL) +
+    theme_bw()
+
+  p_pts + p_for + plot_layout(widths = c(2, 1))
+}
+```
+
+```{r plot-aplnr, fig.width=10, fig.height=5}
+plot_gene("CXCL10", heldout = TRUE)
+```
+
+Top up- and down-regulated genes by significance:
+```{r plot-top, fig.width=10, fig.height=10}
+top_genes <- bind_rows(
+  gd |> filter(sig, logFC > 0) |> slice_min(PValue, n = 3, with_ties = FALSE),
+  gd |> filter(sig, logFC < 0) |> slice_min(PValue, n = 3, with_ties = FALSE)
+) |> pull(Gene)
+
+wrap_plots(map(top_genes, plot_gene), ncol = 1)
+```
+
+
+# Session
+```{r session}
+sessionInfo()
+```
+
+

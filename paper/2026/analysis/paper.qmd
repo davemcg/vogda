@@ -22,7 +22,7 @@ knitr:
     comment: "#>"
 ---
 
-/Users/mcgaugheyd/git/vogda
+/Users/mcgaugheyd/git/vogda/paper/2026
 
 # Introduction
 
@@ -32,17 +32,44 @@ knitr:
 
 ## Characteristics of the EiaD Cohort
 
-## geyser, scGeyser apps
+- study count
+- sample count
+- diversity 
+- code documents
 
-## supeRwig app
+## Characteristics of the scEiaD Cohort
 
-## MegaView (geyser + scGeyser + supeRwig)?
+## Data Processing for EiaD
+
+- discussion of workflow/tools
+- QC measures (identifying sample swaps and poor quality samples)
+- Sex determination 
+
+## Data Processing for scEiaD
+
+- discussion of workflow/tools
+- doublet ID
+- cell type ID
+
+## Visualization with geyser, scGeyser, supeRwig apps
+
+- geyser for SummarizedExperiment
+  - geyser also provides tooling to pull in NCBI derived sample by gene counts
+- scGeyser takes multiple input types
+  - including new format (mgif)
+- supeRwig enables base pair coverage level examination
+
+## APIs for AI/SI/scripting
+
+- haven't done this yet
+- plumbeR?
+- idea is to give Claude/ChatGPT/Gemini/etc tools access to enable "chat queries"
 
 ## Age differences unique to retina, rpe, cornea when compared to other tissues
 
-## Sex differences unique to retina, rpe, cornea when compared to other tissues
+## Sex differences unique to retina, rpe, cornea when compared to other tissues?
 
-## Novel transcripts unique to retina, rpe,cornea
+## Novel transcript patterns unique to retina, rpe, cornea (supeRwig demo)
 
 # Conclusion
 

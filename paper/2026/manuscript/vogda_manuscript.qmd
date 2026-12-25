@@ -1,0 +1,437 @@
+---
+title: "vogda: A Unified Resource for Visualizing Bulk, Single-Cell, and Splice-Level Ocular Transcriptomes"
+shorttitle: "vogda"
+author:
+  - name: David M. McGaughey
+    orcid: 0000-0002-9224-2888
+    email: mcgaugheyd@nih.gov
+    corresponding: true
+    affiliations:
+      - ref: nei
+  # - name: TODO co-author
+  #   affiliations:
+  #     - ref: nei
+affiliations:
+  - id: nei
+    name: National Eye Institute, National Institutes of Health
+    department: Bioinformatics Group, Ophthalmic Genetics and Visual Function Branch
+    city: Bethesda
+    state: MD
+    postal-code: "20892"
+    country: USA
+date: today
+keywords: [transcriptome, RNA-seq, single cell, splicing, database, app, resource]
+abstract: |
+  ocular bulk and single-cell RNA-seq data, along with modular, open-source tools to
+  visualize gene, transcript, and splice-junction expression.
+  single-cell RNA-seq studies (scEiaD) from public repositories, reprocessed all raw
+  geyser (bulk gene and transcript expression), scGeyser (single-cell expression), and
+  supeRwig (base-pair coverage and splice junctions).
+  tissues; scEiaD contains [N] cells across [N] cell types and [N] species. As
+  demonstrations, we identify [N] age-associated genes in adult retina and [N]
+  splice junctions used differently in fetal and adult retina.
+  transcriptomes and reusable tools that also work on a user's own
+  SummarizedExperiment data.
+  splice-junction expression across diverse curated ocular tissues and cell types
+  without writing code.
+  **Purpose:** To build a continually updated, uniformly processed collection of
+
+  **Methods:** We curated [N] bulk RNA-seq studies (Eye in a Disk, EiaD) and [N]
+  data with reproducible Snakemake workflows, and wrote three R/Shiny applications:
+
+  **Results:** EiaD 2026 contains [N] samples across [N] ocular tissues and [N] body
+
+  **Conclusions:** vogda gives the eye community uniformly processed ocular
+
+  **Translational Relevance:** Researchers and clinicians can query gene, isoform, and
+bibliography: references.bib
+csl: investigative-ophthalmology-and-visual-science.csl   # or american-medical-association.csl (Zotero style repo)
+link-citations: true
+params:
+  eiad_meta:   "~/git/EiaD_build/data/2026_12_04_EiaD.meta.tsv.gz"
+  sceiad_meta: "~/git/scEiaD_quant/sample_meta.scEiaD_v1.2026_03_18.01.tsv.gz"
+  data_dir:    "../analysis/data"
+  fig_dir:     "../figures"
+format:
+  docx:
+    toc: false
+    number-sections: false
+    fig-dpi: 300
+  html:
+    theme: flatly
+    toc: true
+    embed-resources: true
+    code-fold: true
+execute:
+  echo: false
+  message: false
+  warning: false
+  error: true
+  cache: false
+fig-cap-location: bottom
+tbl-cap-location: top
+editor: 
+  markdown: 
+    wrap: 72
+---
+
+```{r}
+#| label: setup
+#| include: false
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(data.table)
+  library(knitr)
+})
+fmt <- function(x) format(x, big.mark = ",", scientific = FALSE)
+
+# ---- EiaD (bulk) metadata ----
+eiad_meta <- data.table::fread(params$eiad_meta) |> as_tibble()
+eiad_samples <- eiad_meta |> distinct(sample_accession, .keep_all = TRUE)  # collapse runs -> samples
+eiad_eye  <- eiad_samples |> filter(Cohort != "Body")
+eiad_body <- eiad_samples |> filter(Cohort == "Body")
+
+n_eiad <- list(
+  samples      = nrow(eiad_samples),
+  eye_samples  = nrow(eiad_eye),
+  body_samples = nrow(eiad_body),
+  eye_studies  = n_distinct(eiad_eye$study_accession),
+  eye_tissues  = n_distinct(eiad_eye$Tissue),
+  body_tissues = n_distinct(eiad_body$Tissue),
+  organisms    = n_distinct(eiad_eye$Organism),
+  female       = sum(eiad_eye$sex_predict == "female", na.rm = TRUE),
+  male         = sum(eiad_eye$sex_predict == "male",   na.rm = TRUE)
+)
+
+# ---- scEiaD (single cell) metadata ----
+sceiad_meta <- data.table::fread(params$sceiad_meta) |> as_tibble()
+n_sceiad <- list(
+  samples   = n_distinct(sceiad_meta$sample_accession),
+  studies   = n_distinct(sceiad_meta$study_accession),
+  organisms = n_distinct(sceiad_meta$organism),
+  tissues   = n_distinct(sceiad_meta$tissue),
+  techs     = n_distinct(sceiad_meta$kb_tech),
+  cells     = NA,   # TODO: pull post-QC cell count from scEiaD_modeling output
+  celltypes = NA    # TODO: number of curated cell type labels
+)
+```
+
+# Introduction
+
+<!-- P1: The eye and why transcriptomes matter (cf. IOVS 2019 / TVST 2023 openings). -->
+
+From front to back along the path of light, the human eye is composed of
+the lens, cornea, retina, retinal pigment epithelium (RPE), and choroid.
+The trabecular meshwork mediates the internal eye pressure. The visual
+information is sent to the brain via the optic nerve. Each of these
+tissues are built from distinct cell types whose development and
+function depend on precisely regulated gene and transcript expression.
+
+<!-- P2: The public data landscape and its gaps. -->
+
+Thousands of ocular RNA-seq samples have been deposited in the Sequence
+Read Archive (SRA). The GTEx release V11 does not include eye tissues
+[@gtex2020], and large re-quantification efforts such as recount3 and
+ARCHS4 [@wilks2021recount3; @lachmann2018archs4],CELLxGENE
+\[needCitation\] along with NCBI's new RNA-seq gene feature counts
+[@ncbi2026counts], offer counts without curation of key factors like
+tissue, age, source, or perturbation.
+
+<!-- P3: History of our resources. -->
+
+Since 2017 we have provided a series of resources which share curated
+metadata along with consistent bioinformatic processing in a easily
+accessible web format: eyeIntegration v0.6 [@bryan2018eyeintegration],
+the bulk Eye in a Disk (EiaD) v1.0 database and web app
+[@swamy2019eiad], the single-cell ocular meta-atlas scEiaD
+[@swamy2021sceiad], and the PLAE web app serving over one million ocular
+cells [@swamy2023plae].
+
+<!-- P4: Motivation for vogda: modular tools that work on standard containers. -->
+
+Each of those existing resources was a single web application tied to a
+single dataset. Each web application provided multiple custom
+visualization tools tied to the dataset. Adding new visualizations
+required rewriting both the app and the underlying databases and it was
+impractical for outside users to add their own data to the resources.
+The **V**isualization of **O**cular **G**enomic **DA**tasets resource
+(https://vogda.nei.nih.gov) uses smaller, more portable databases. All
+curated resources are available using popular python (scanpy) and R
+(Seurat, Bioconductor) standards (SummarizedExperiment for the bulk
+data, h5ad (scanpy), Seurat, and SingleCellExperiment for the single
+cell data) as well as the proposed **m**any **g**enes **i**n **f**older
+(mgif) standard which enables http-based remote queries of the dataset
+for either use in our tooling or agentic queries.
+
+<!-- P5: What this paper presents. -->
+
+Here we present vogda (**V**isualization of **O**cular **G**enomics
+**DA**tasets) which brings together (1) EiaD 2026, a curated and
+uniformly processed collection of bulk RNA-seq from eye and body
+tissues; (2) an updated scEiaD; and (3) three visualization
+applications: geyser, scGeyser, and supeRwig. The resource can be found
+http://vogda.nei.nih.gov. As demonstrations, we use vogda to examine
+age-associated gene expression in adult retina and developmental changes
+in splice-junction usage between fetal and adult retina.
+
+TODO: single cell something!
+
+# Methods
+
+## Identification and Curation of Ocular Bulk RNA-seq Studies
+
+The EiaD (Eye in a Disk) resource has been updated periodically since
+2017 by querying the SRA (Sequence Read Archive) and GEO (Gene
+Expression Omnibus). Each dataset ingress is hand-curated to add the
+following normalized sample categories (if available): Tissue,
+Sub_Tissue, Source, Perturbation, Age, Sex, Organism. We also use the
+NCBI SRA/GEO fields BioSample, run_accession, sample_accession,
+study_accession, study_title, study_abstract, sample_title,
+sample_attribute, region, and Library_Notes.
+
+The most recent query of SRA/GEO was done in December 2026. Two notable
+changes from last publication [@swamy2019eiad] is that we are now using
+samples that are non-wildtype (e.g. disease, mutation, stress) and we
+added our first non-human dataset (TODO rat citation). A full list of
+resources can be found in Supplementary File X.
+
+TODO: SRA/GEO search terms and date of the most recent query (cf. 2019
+IOVS Methods). Hand curation into the five-category metadata schema:
+Tissue, Sub_Tissue, Source, Age, and Perturbation. Link PubMed records
+to studies via NCBI E-utilities (BioProject → PMID;
+`analysis/find_citations.R`). Body-tissue reference samples from GTEx
+[@gtex2020]. Retina AMD samples from Ratnapriya et al.
+[@ratnapriya2019].
+
+## Bulk RNA-seq Quantification
+
+TODO: Salmon quantification [@patro2017salmon] against GENCODE
+v\[47/48\] [@frankish2023gencode] in a Snakemake workflow
+[@molder2021snakemake] (github.com/davemcg/EiaD_build). Base-pair
+coverage (BigWig) and splice-junction counts from the recount3/monorail
+pipeline [@wilks2021recount3] wrapped in Snakerail
+(github.com/davemcg/Snakerail). Data are stored as HDF5-backed
+SummarizedExperiment objects.
+
+## Quality Control, Outlier Detection, and Sex Prediction
+
+TODO: Outlier detection by projecting samples into a reference PCA space
+with metamoRph (github.com/davemcg/metamoRph) and transferring labels.
+Sex predicted from X- and Y-linked expression scores (`Xscore`,
+`Yscore`, `Sex_Score` → `sex_predict`); describe genes, model, and
+agreement with reported sex. Detecting sample swaps.
+
+## Identification and Curation of Ocular scRNA-seq Studies
+
+TODO: search strategy, inclusion criteria, and metadata (tissue, source,
+capture type: cell vs nucleus, technology) (cf. GigaScience 2021; TVST
+2023 "Metadata Curation").
+
+## Single-Cell Quantification, Quality Control, and Cell Type Labeling
+
+TODO: kallisto\|bustools quantification [@melsted2021kb]; CellBender for
+empty-droplet detection and ambient RNA removal
+[@fleming2023cellbender]; filtering on mitochondrial fraction and
+minimum genes/features; solo doublet removal [@bernstein2020solo];
+species-level scVI/scANVI models [@lopez2018scvi; @xu2021scanvi] for
+label transfer (github.com/davemcg/scEiaD_quant;
+github.com/davemcg/scEiaD_modeling); manual cell type review.
+
+## Visualization Applications
+
+All three applications are R/Shiny packages [@shiny] that run on a
+laptop or on a server. TODO: deployment details (internal / public URL).
+
+**geyser.** Box plots and heatmaps of gene or transcript expression from
+any SummarizedExperiment, grouped by user-chosen sample metadata
+[@geyser]. Display defaults can be stored in the object itself ("auto
+config"). Version 1.6 adds `geo_to_se()`, which builds a
+SummarizedExperiment from NCBI RNA-seq gene feature counts for any GEO
+series [@ncbi2026counts].
+
+**scGeyser.** TODO: supported input formats, including the new `mgif`
+format (define it); pseudobulk versus cell-level views [@scgeyser].
+
+**supeRwig.** Per-sample BigWig coverage [@lawrence2009rtracklayer] and
+splice-junction views across large cohorts, with sample filtering driven
+by an HDF5-backed SummarizedExperiment and GENCODE annotation
+[@superwig]. TODO: scripting mode.
+
+## Programmatic Access for Scripting and AI Agents
+
+TODO (not built yet): REST endpoints (e.g., plumber [@plumber]) and/or a
+Model Context Protocol server [@mcp] so that scripts and LLM assistants
+can query expression.
+
+## Differential Expression, Transcript Usage, and Splice-Junction Testing
+
+TODO: edgeR v4 quasi-likelihood framework [@chen2025edger4]. *Adult
+retina aging:* design `~ study + sex + age_decade` (logFC per 10 years);
+studies with no within-study age range removed (SRP331221, SRP107937);
+held-out directional check. *Fetal vs adult retina:* study × Age
+pseudobulk with study as the unit of replication; differential
+transcript usage and junction usage via `diffSpliceDGE`; organoid/ESC
+grouped with fetal, with a fetal-tissue-only dPSI sensitivity check. FDR
+\< 0.05 throughout.
+
+## Manuscript as Code and Reproducibility
+
+The figures, tables, and most numbers in this manuscript are generated
+in a Quarto document that interleaves code and text, rendered to docx
+with knitr and pandoc. The code is at github.com/davemcg/vogda. TODO:
+Zenodo DOIs for vogda, EiaD_build, scEiaD_quant, geyser, scGeyser, and
+supeRwig at the publication commit.
+
+## Data and Code Availability
+
+TODO: download links for the EiaD and scEiaD SummarizedExperiment/HDF5
+objects, BigWigs, and metadata tables; R `sessionInfo()` as a
+supplementary file.
+
+# Results
+
+## EiaD 2026 Contains `r fmt(n_eiad$eye_samples)` Ocular Samples From `r n_eiad$eye_studies` Studies Across `r n_eiad$eye_tissues` Tissues
+
+EiaD 2026 contains `r fmt(n_eiad$eye_samples)` ocular samples and
+`r fmt(n_eiad$body_samples)` body samples (`r n_eiad$body_tissues`
+tissues), covering `r n_eiad$organisms` species (@tbl-eiad-summary;
+@fig-eiad-cohort). TODO: compare with EiaD 2019 (835 eye samples, 46
+studies) [@swamy2019eiad]; new tissues and sources; diversity (sex, age,
+ancestry).
+
+```{r}
+#| label: tbl-eiad-summary
+#| tbl-cap: "EiaD 2026 ocular samples by tissue and organism."
+eiad_eye |>
+  mutate(Tissue = case_when(grepl("Trab", Tissue) ~ "TM",
+                            grepl("EyeLid", Tissue) ~ "Eye Lid",
+                            TRUE ~ Tissue)) |>
+  group_by(Tissue, Organism) |>
+  summarise(Studies = n_distinct(study_accession),
+            Samples = n(),
+            Female  = sum(sex_predict == "female", na.rm = TRUE),
+            Male    = sum(sex_predict == "male",   na.rm = TRUE),
+            .groups = "drop") |>
+  arrange(desc(Samples)) |>
+  kable()
+```
+
+```{r}
+#| label: fig-eiad-cohort
+#| fig-cap: "EiaD 2026 ocular cohort. Sample counts nested by Tissue, Organism, Source, Sub-tissue, Age, and Perturbation; bars are colored by study."
+#| fig-width: 12
+#| fig-height: 15
+#| eval: false
+# TODO: move the ggh4x::facet_nested plot from
+# analysis/Characteristics of the EiaD Cohort.qmd into R/fig_eiad_cohort.R and source it here,
+# or embed it with the Quarto embed shortcode, e.g. ../analysis/eiad_cohort.qmd#fig-eiad-cohort
+# (rename the file first; embed paths should not contain spaces).
+```
+
+## scEiaD Contains \[N\] Cells From `r n_sceiad$studies` Studies Across `r n_sceiad$organisms` Species
+
+scEiaD contains `r fmt(n_sceiad$samples)` samples from
+`r n_sceiad$studies` studies, covering `r n_sceiad$tissues` tissues and
+`r n_sceiad$techs` technologies. TODO: cell and cell type counts; change
+since PLAE 2023 [@swamy2023plae]; cell versus nucleus capture.
+
+## A Reproducible Workflow Detects Mislabeled and Low-Quality Bulk Samples
+
+TODO: number of samples removed as outliers and examples of sample
+swaps. Predicted sex: `r fmt(n_eiad$female)` female and
+`r fmt(n_eiad$male)` male ocular samples; agreement with reported sex in
+\[N\]/\[N\] samples.
+
+## Single-Cell Processing Removes Doublets and Ambient RNA and Assigns Consistent Cell Type Labels
+
+TODO: cells removed at each QC step (Supplementary Fig.), doublet rate,
+and label transfer accuracy.
+
+## geyser, scGeyser, and supeRwig Provide Complementary Views of Ocular Expression
+
+TODO: one panel per app, plus a use case for each (e.g., geyser on an
+outside GEO series via `geo_to_se()`).
+
+```{r}
+#| label: fig-apps
+#| fig-cap: "The vogda applications. (A) geyser, (B) scGeyser, (C) supeRwig."
+#| eval: false
+knitr::include_graphics(file.path(params$fig_dir, "fig_apps.png"))
+```
+
+## Programmatic Access Enables Scripted and Conversational Queries
+
+TODO (pending implementation).
+
+## Age-Associated Gene Expression in the Adult Retina
+
+<!-- Outline goal: age changes unique to retina/RPE/cornea relative to other tissues. -->
+
+TODO: \[N\] genes, \[N\] transcripts, and \[N\] junctions change with
+age (FDR \< 0.05); compare with body tissues to find eye-specific
+changes.
+
+```{r}
+#| label: fig-retina-age
+#| fig-cap: "Age-associated expression changes in the adult retina."
+#| eval: false
+age_diff <- readRDS(file.path(params$data_dir, "eiad_retina_adult_age.diff.20261204.rds"))
+# TODO: summarise and plot (see analysis/mega_plot_retina_adult_time.qmd)
+```
+
+## Sex-Biased Expression in Ocular Tissues
+
+TODO: genes with sex differences unique to retina, RPE, or cornea
+compared with other tissues.
+
+## supeRwig Reveals Developmental Splice-Junction Switching in the Retina
+
+TODO: \[N\] junctions used differently between fetal and adult retina;
+highlight examples (e.g., CRB1, MAP2, ANK2, KIF1B) shown in supeRwig.
+
+```{r}
+#| label: fig-retina-junctions
+#| fig-cap: "Splice junctions used differently in fetal and adult retina. Positive logFC indicates greater relative usage in fetal retina."
+#| eval: false
+tx_diff <- readRDS(file.path(params$data_dir, "eiad_retina_adult_vs_fetal_tx_diff.20261014.rds"))
+# TODO: see analysis/mega_junction_plot_retina_adult_fetal_v3.qmd
+```
+
+# Discussion
+
+TODO: what vogda adds over eyeIntegration and PLAE; the move from
+monolithic apps to modular tools; reuse with any SummarizedExperiment or
+NCBI-counted GEO series; biological findings in context.
+
+## Limitations
+
+TODO: metadata limited to what depositors report; batch effects between
+studies; short-read limits for isoform resolution; uneven tissue
+representation (e.g., few lens and TM samples).
+
+# Conclusion
+
+TODO.
+
+# Acknowledgments
+
+We thank the many groups who deposited the raw data that made this
+resource possible. This work used the computational resources of the NIH
+HPC Biowulf cluster (https://hpc.nih.gov).
+
+**Funding:** Supported by the Intramural Research Program of the
+National Eye Institute, National Institutes of Health.
+
+**Disclosure:** TODO.
+
+# References
+
+::: {#refs}
+:::
+
+# Supplementary Material {.appendix}
+
+TODO: Supplementary Table S1 (all EiaD samples with study, PMID,
+first/last author; from `analysis/data/study_pmids.tsv`), scEiaD sample
+table, R session info.
+

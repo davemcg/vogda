@@ -1,0 +1,228 @@
+---
+title: "Adult Retina vs Developing Retina Differential Junctions"
+author: "David McGaughey"
+date: today
+format:
+  html:
+    theme: flatly
+    toc: true
+    code-fold: false
+    embed-resources: true
+execute:
+  message: false
+  warning: false
+  fig-width: 8
+  fig-height: 6
+  fig-dpi: 300
+  error: false        # loop below has its own tryCatch; real setup failures should stop the render
+  cache: false
+knitr:
+  opts_chunk:
+    collapse: true
+    comment: "#>"
+---
+
+Statistics: edgeR `diffSpliceDGE` on junction counts, study x Age pseudobulk, coefficient `AgeFetal`
+(**positive logFC = relatively MORE used in Fetal**). Plots use exactly the samples in
+`diff_res$sample_table`. Organoid/ESC are labelled "Fetal" in the test; dPSI is also reported for
+fetal-tissue-only as a sensitivity check.
+
+# Setup
+
+```{r}
+suppressMessages({
+  library(SummarizedExperiment)
+  library(HDF5Array)
+  library(tidyverse)
+  library(data.table)
+  library(patchwork)
+  library(supeRwig)
+  source("mega_junction_plot_retina_adult_fetal_backend_code_v3.R")
+})
+
+cfg <- list(
+  # ---- inputs
+  diff_rds   = "data/eiad_retina_adult_vs_fetal_tx_diff.20261204.rds",  # diff script writes to vogda/ - copy it here
+  gene_h5    = "~/data/vogda/eiad/se_h5/se_gene_cpm_human.20261202.hdf5/",
+  exon_h5    = "~/data/vogda/eiad/se_h5/se_exon_cpm_human.20261202.hdf5/",
+  sj_h5      = "~/data/vogda/eiad/se_h5/se_sj_human.20261202.hdf5/",
+
+  # ---- supeRwig coverage context.
+  # NOTE: v1 used sj build 20261007 and GENCODE v48, while the stats used sj 20261202 and GENCODE v47.
+  # Point these at the SAME builds as the stats if you can.
+  se_dir      = "~/data/vogda/eiad/EiaD_2026_hdf5/",
+  sj_se_dir   = "~/data/vogda/eiad/se_h5/se_sj_human.20261202.hdf5/",
+  bigwig_base = "~/data/vogda/eiad/bigwig/",
+  anno_fst    = "~/git/EiaD_build/data/gencode.v48.primary_assembly.annotation.table.fst",
+  bigwig_ext  = ".bw",
+  n_workers   = 10,
+
+  # ---- PSI
+  psi_mode      = "shared_site",   # or "gene"
+  psi_min_denom = 10,              # min junction reads in denominator to define a PSI
+  model_sources = c("Organoid", "ESC"),   # Sources recoded to Fetal in the test
+
+  # ---- "next most used junction" (most-used OTHER junction in the PSI denominator set)
+  comp_min_reads = 20,     # min total reads (all analysis samples) to show it
+  comp_min_frac  = 0.05,   # min fraction of all reads in the denominator set
+  comp_in_window = TRUE,   # widen the heatmap window to include it
+
+  # ---- candidate selection
+  fdr            = 0.05,
+  min_abs_logFC  = 1,
+  min_mean_raw   = 10,     # max(mean raw count Adult, Fetal) pseudobulk
+  min_abs_dpsi   = 0.10,
+  n_prescreen    = 500,    # compute dPSI for the best-FDR N, then re-rank
+  n_plot         = 100,
+  max_per_gene   = 2,
+  annot_filter   = NULL,   # NULL = all; 1 = annotated only; 0 = novel only
+
+  # ---- plotting / output
+  fig_width  = 18,
+  fig_height = 17,                    # tall: row 3 (exon stack + heatmap) needs the room
+  row_heights = c(1.1, 2.4, 6.5),     # gene model | all-tissue/gene/PSI | stack + heatmap
+  pad_left  = 1000,
+  pad_right = 1000,
+  max_samples_heatmap = 5,
+  out_dir   = "adult_retina_vs_fetal_retina_diff_junction_plots",
+  gallery_n = 20,
+  overwrite = TRUE    # FALSE skips plots whose SVG already exists - keep TRUE while iterating on the plot code
+)
+dir.create(cfg$out_dir, showWarnings = FALSE, recursive = TRUE)
+```
+
+# Load Data
+
+```{r}
+stopifnot("diff results not found - check cfg$diff_rds" = file.exists(cfg$diff_rds))
+diff_res <- readRDS(cfg$diff_rds)
+
+cts  <- loadHDF5SummarizedExperiment(cfg$gene_h5)   # gene cpm
+exon <- loadHDF5SummarizedExperiment(cfg$exon_h5)   # exon cpm
+row.names(exon) <- gsub("ENSE\\d+\\.\\d+:", "", row.names(exon))
+sj   <- loadHDF5SummarizedExperiment(cfg$sj_h5)     # junction counts/cpm
+```
+
+# Build shared resources (once)
+
+Subsets every object to the analysis samples, builds exon/junction tables and the two supeRwig
+contexts (reference-junctions-only for annotated junctions, all junctions for novel ones).
+
+```{r}
+res <- build_mega_resources(cfg, cts, exon, sj, diff_res)
+table(res$st$Age, res$st$study_accession)
+```
+
+## Coordinate-convention check
+
+For annotated junctions, flanking-exon offsets should be overwhelmingly 0. A pile-up at +1/-1 means a
+0- vs 1-based mismatch (adjust `jstart - 1L` / `jend + 1L` in `resolve_boundary_exons()`).
+
+```{r}
+chk <- check_coordinate_convention(res)
+chk
+```
+
+# Candidate selection
+
+Stage 1 filters on FDR, |logFC| and abundance. Stage 2 computes dPSI (study-level, same scale as the
+PSI panel) for the best-FDR candidates and re-ranks by `|dPSI| x min(-log10 FDR, 10)`, keeping at most
+`max_per_gene` junctions per gene.
+
+```{r}
+cand <- as_tibble(diff_res$sj_topsplice_exon) |>
+  filter(FDR < cfg$fdr, abs(logFC) >= cfg$min_abs_logFC)
+
+if (all(c("mean_raw_Adult", "mean_raw_Fetal") %in% names(cand))) {
+  cand <- cand |> filter(pmax(mean_raw_Adult, mean_raw_Fetal) >= cfg$min_mean_raw)
+}
+if (!is.null(cfg$annot_filter)) cand <- cand |> filter(annot == cfg$annot_filter)
+
+cand <- cand |> arrange(FDR) |> head(cfg$n_prescreen)
+message(nrow(cand), " candidates entering dPSI prescreen")
+
+psi_tab <- map_dfr(cand$jid, function(j) {
+  tryCatch(junction_psi(j, res)$summary, error = function(e) tibble(jid = j))
+})
+
+selected <- cand |>
+  left_join(psi_tab, by = "jid") |>
+  filter(!is.na(delta_psi), abs(delta_psi) >= cfg$min_abs_dpsi) |>
+  mutate(score = abs(delta_psi) * pmin(-log10(FDR), 10),
+         tissue_consistent = sign(delta_psi) == sign(delta_psi_fetal_tissue_only)) |>
+  arrange(desc(score)) |>
+  group_by(SYMBOL) |> slice_head(n = cfg$max_per_gene) |> ungroup() |>
+  arrange(desc(score)) |>
+  head(cfg$n_plot)
+
+junctions <- selected$jid
+message(length(junctions), " junctions selected for plotting")
+```
+
+```{r}
+selected |>
+  mutate(file = file.path(cfg$out_dir, paste0(SYMBOL, "-", jid, ".svg")),
+         plot = sprintf('<a href="%s">svg</a>', file)) |>
+  select(any_of(c("SYMBOL", "jid", "annot", "logFC", "FDR", "psi_Adult", "psi_Fetal",
+                  "delta_psi", "delta_psi_fetal_tissue_only", "tissue_consistent",
+                  "n_studies_Adult", "n_studies_Fetal", "n_competing",
+                  "comp_jid", "comp_total_reads", "comp_delta_psi", "plot"))) |>
+  DT::datatable(escape = FALSE, rownames = FALSE) |>
+  DT::formatSignif(c("logFC", "FDR", "psi_Adult", "psi_Fetal", "delta_psi",
+                     "delta_psi_fetal_tissue_only", "comp_delta_psi"), 3)
+```
+
+`annot` 1 = annotated, 0 = novel. `tissue_consistent = FALSE` flags junctions whose direction flips when
+organoid/ESC are removed from the Fetal group.
+
+# Mega plots (written to SVG + PNG)
+
+```{r, warning=FALSE}
+status <- vector("list", length(junctions))
+
+for (i in seq_along(junctions[1:10])) {
+  j <- junctions[i]
+  g <- selected$SYMBOL[i]
+  base <- file.path(cfg$out_dir, paste0(g, "-", j))
+  svg_f <- paste0(base, ".svg")
+  png_f <- paste0(base, ".png")
+
+  if (!cfg$overwrite && file.exists(svg_f)) {
+    status[[i]] <- tibble(jid = j, status = "skipped (exists)", msg = NA_character_)
+    next
+  }
+
+  status[[i]] <- tryCatch({
+    out <- suppressMessages(mega_maker(j, res,
+                                       pad_left = cfg$pad_left, pad_right = cfg$pad_right,
+                                       max_samples_heatmap = cfg$max_samples_heatmap))
+    ggsave(out$plot, filename = svg_f, units = "in", width = cfg$fig_width, height = cfg$fig_height, device = svg)
+    if (i <= cfg$gallery_n) {
+      ggsave(out$plot, filename = png_f, units = "in", width = cfg$fig_width, height = cfg$fig_height, dpi = 60)
+    }
+    tibble(jid = j, status = "ok", msg = NA_character_)
+  }, error = function(e) {
+    tibble(jid = j, status = "FAILED", msg = conditionMessage(e))
+  })
+}
+
+status <- bind_rows(status)
+table(status$status)
+filter(status, status == "FAILED")
+```
+
+# Gallery (top `r cfg$gallery_n`)
+
+```{r, results='asis'}
+png_files <- file.path(cfg$out_dir, paste0(selected$SYMBOL, "-", selected$jid, ".png"))
+png_files <- head(png_files[file.exists(png_files)], cfg$gallery_n)
+for (f in png_files) {
+  cat(sprintf("![%s](%s){width=100%%}\n\n", basename(f), f))
+}
+```
+
+# Session info
+
+```{r}
+sessionInfo()
+```

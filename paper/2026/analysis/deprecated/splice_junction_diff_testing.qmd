@@ -1,0 +1,244 @@
+---
+title: "EiaD Splice Diff"
+author: "David McGaughey"
+date: today
+format:
+  html:
+    theme: flatly
+    toc: true
+    code-fold: false
+    embed-resources: true
+execute:
+  message: false
+  warning: false
+  fig-width: 8
+  fig-height: 6
+  fig-dpi: 300
+  error: true
+  cache: false
+knitr:
+  opts_chunk:
+    collapse: true
+    comment: "#>"
+---
+
+
+/Users/mcgaugheyd/git/EiaD_build
+
+
+Data from `b2:/data/mcgaugheyd/projects/nei/mcgaughey/EiaD_2026`
+
+
+```{r}
+library(tidyverse)
+library(SummarizedExperiment)
+library(HDF5Array)
+```
+
+
+```{r}
+sj <- HDF5Array::loadHDF5SummarizedExperiment("~/data/vogda/eiad/2026_09_24_EiaD.sj_se_h5/")
+rowData(sj) |> head()
+colData(sj) |> head()
+```
+
+```{r}
+mat <- assay(sj, 'counts')
+annot_vec <- rowData(sj)$annot
+```
+
+# Keep Annotated Junction Cutoff
+```{r}
+# Annotated: >=5 unique reads in >=10% of samples (as before).
+ann_keep <- annot_vec == 1L &
+  rowSums(mat >= 5L) >= 0.10 * ncol(mat)
+```
+
+# Keep Novel Junction Cutoff
+```{r}
+# "Seen in a study" = >=1 sample in that study has >=3 unique reads.
+# vapply returns an nrow(mat) x n_studies logical matrix.
+study_seen <- vapply(
+  split(seq_len(ncol(mat)), colData(sj)$study_accession),
+  function(ix) rowSums(mat[, ix, drop = FALSE] >= 3L) > 0L,
+  logical(nrow(mat))
+)
+n_studies_seen <- rowSums(study_seen)
+
+nov_keep <- annot_vec == 0L &
+  rowSums(mat >= 5L) >= 0.25 * ncol(mat) &
+  n_studies_seen > 3L
+
+keep <- ann_keep | nov_keep
+mat       <- mat[keep, , drop = FALSE]
+annot_vec <- annot_vec[keep]
+message(sum(annot_vec == 1L), " annotated + ",
+        sum(annot_vec == 0L), " novel junctions retained")
+```
+
+```{r}
+sj_filter <- sj[row.names(mat),]
+```
+
+# Annotate With Overlapping Transcript
+```{r}
+# library(txdbmaker)
+txdb_v48 <- txdbmaker::makeTxDbFromGFF(
+  file = "/Users/mcgaugheyd/data/vogda/eiad/references/gencode.v48.primary_assembly.annotation.gtf.gz",
+  format = "gtf"
+)
+
+# pull introns
+tx_introns <- GenomicFeatures::intronsByTranscript(txdb_v48, use.names = TRUE)
+
+flat_introns <- unlist(tx_introns)
+flat_introns$transcript_id <- names(flat_introns)
+
+# 3. build sj ranges
+sj_gr <- GRanges(
+  seqnames = rowData(sj)$chr,
+  ranges = IRanges(start = rowData(sj)$start, end = rowData(sj)$end),
+  strand = rowData(sj)$strand
+)
+
+# 4. Find overlaps between your splice junctions and the transcript introns
+# ignore.strand = FALSE ensures we match the correct strand
+olaps <- GenomicRanges::findOverlaps(sj_gr, flat_introns, ignore.strand = FALSE)
+
+# 5. Map the transcript IDs back to your splice junctions.
+# Since one junction can match multiple transcripts, we collapse them into a comma-separated string.
+tx_list <- tapply(
+  flat_introns$transcript_id[subjectHits(olaps)], 
+  queryHits(olaps), 
+  function(x) paste(unique(x), collapse = ",")
+)
+
+# 6. Add the transcript annotations back into the rowData of your SummarizedExperiment
+rowData(sj)$TRANSCRIPT_ID <- NA_character_
+rowData(sj)$TRANSCRIPT_ID[as.numeric(names(tx_list))] <- tx_list
+```
+
+```{r}
+# Extract condition grouping matching dge columns
+group_vec <- sj_sub$group
+
+# 1. Compute Mean CPM (Counts Per Million) per condition
+cpm_mat <- edgeR::cpm(dge)
+cpm_by_group <- vapply(
+  split(seq_along(group_vec), group_vec),
+  function(idx) rowMeans(cpm_mat[, idx, drop = FALSE]),
+  numeric(nrow(cpm_mat))
+) |> 
+  as.data.frame() |> 
+  rename_with(~ paste0("mean_cpm_", .x))
+
+# 2. Compute Mean Raw Counts per condition
+raw_by_group <- vapply(
+  split(seq_along(group_vec), group_vec),
+  function(idx) rowMeans(dge$counts[, idx, drop = FALSE]),
+  numeric(nrow(dge$counts))
+) |> 
+  as.data.frame() |> 
+  rename_with(~ paste0("mean_raw_", .x))
+
+# 3. Combine summary metrics into a single lookup table
+count_summary <- bind_cols(
+  jid = dge$genes$jid, # or rownames(dge)
+  cpm_by_group,
+  raw_by_group
+)
+```
+
+
+```{r}
+library(limma)
+library(edgeR)
+# subset object 
+# sj_filter |> colData() |>  as_tibble() |> mcHelpeRs::sum_rat(Tissue, Sub_Tissue, Source, Age, Perturbation) |> filter(Tissue == 'Retina')
+sj_sub <- sj_filter[, sj_filter$Tissue == "Retina" & 
+                      !grepl("MGS 2|MGS 3|MGS 4", sj_filter$Perturbation)]
+sj_sub$Age[is.na(sj_sub$Age)] <- "Fetal" # treating organoid/ESC as fetal
+
+# Filter out junctions lacking a valid GENEID 
+sj_sub <- sj_sub[!is.na(rowData(sj_sub)$GENEID) & rowData(sj_sub)$GENEID != "", ]
+
+# create cleaned group variable
+sj_sub$group <- factor(tolower(sj_sub$Age)) 
+sj_sub$study_accession <- factor(tolower(sj_sub$study_accession)) 
+
+# construct DGEList with raw counts and junction metadata
+dge <- edgeR::DGEList(
+  counts = assay(sj_sub, "counts"),
+  genes  = as.data.frame(rowData(sj_sub))
+)
+
+# 3.set up design, filter, norm
+design <- model.matrix(~ study_accession + group , data = colData(sj_sub))
+colnames(design) <-  gsub("^study_accession","", colnames(design))
+
+keep <- edgeR::filterByExpr(dge, design = design)
+dge  <- dge[keep, , keep.lib.sizes = FALSE]
+dge  <- edgeR::normLibSizes(dge)
+
+# transform cts and fit
+dge <- edgeR::estimateDisp(dge, design)
+fit <- edgeR::glmQLFit(dge, design, robust = TRUE)
+# testing
+sp  <- edgeR::diffSpliceDGE(fit, coef = "groupfetal", geneid = "GENEID", exonid = "jid")
+
+diff_junction_table   <- edgeR::topSpliceDGE(sp, test = "exon",  number = Inf)
+#diff_junction_table <- topSplice(sp, coef = "groupfetal", test = "t", number = Inf)
+diff_junction_table <- diff_junction_table |> 
+  left_join(count_summary, by ='jid') 
+```
+
+```{r}
+diff_junction_table |> 
+  left_join(count_summary, by ='jid') |> 
+  head(10) |> 
+  DT::datatable()
+```
+
+```{r}
+diff_junction_table |> 
+  left_join(count_summary, by ='jid') |> 
+  mutate(pvalue = P.Value, padj = FDR, log2FoldChange = logFC, Gene =SYMBOL) |> 
+  ggplot(aes(x=logFC,y=-log10(pvalue))) + geom_point() +
+  ggrepel::geom_text_repel(data = . %>% filter(abs(logFC) > 5, FDR < 1e-10), aes(label = SYMBOL), bg.colour = 'white') +
+  cowplot::theme_minimal_grid() 
+```
+
+```{r}
+# annot == 0 means novel (unannotated)
+
+diff_junction_table |> 
+  mutate(pvalue = P.Value, padj = FDR, log2FoldChange = logFC, Gene =SYMBOL) |> 
+  ggplot(aes(x=logFC,y=-log10(pvalue))) + 
+  geom_point() +
+  geom_point(data = diff_junction_table |> 
+               mutate(pvalue = P.Value, padj = FDR, log2FoldChange = logFC, Gene =SYMBOL) |> 
+               filter(annot == 0), color = 'red') +
+  
+  ggrepel::geom_text_repel(data = diff_junction_table |> 
+                             mutate(pvalue = P.Value, padj = FDR, log2FoldChange = logFC, Gene =SYMBOL) |> 
+                             filter(annot == 0, abs(log2FoldChange) > 3, FDR < 1e-5), 
+                           aes(label = SYMBOL), color = 'red', bg.colour = 'white') +
+  cowplot::theme_minimal_grid() 
+```
+
+
+```{r}
+se$pan_diff_table |> left_join(diff_junction_table, by = "GENEID") |> 
+  filter(FDR.ts_simes < 0.01 | FDR.ts_exon < 0.01 | FDR < 0.01) |> 
+  filter(Category == 'DTU only (No DE)') |> 
+  ungroup() |> 
+  group_by(Gene) |> 
+  slice_min(order_by = FDR, n = 3, with_ties = FALSE) |> 
+  unique() |> 
+  arrange(FDR.ts_exon) |> 
+  data.frame() |> 
+  head(40)
+```
+
+
+

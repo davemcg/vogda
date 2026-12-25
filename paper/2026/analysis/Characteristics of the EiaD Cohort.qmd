@@ -1,0 +1,153 @@
+---
+title: "Characteristics of the EiaD Cohort"
+author: "David McGaughey"
+date: today
+format:
+  html:
+    theme: flatly
+    toc: true
+    code-fold: false
+    embed-resources: true
+execute:
+  message: false
+  warning: false
+  fig-width: 8
+  fig-height: 6
+  fig-dpi: 300
+  error: true
+  cache: false
+knitr:
+  opts_chunk:
+    collapse: true
+    comment: "#>"
+---
+
+
+/Users/mcgaugheyd/git/vogda/paper/2026
+
+```{r}
+eiad_meta <- data.table::fread("~/git/EiaD_build/data/2026_12_04.01_EiaD.meta.tsv.gz")
+# eiad_meta <- data.table::fread("~/git/EiaD_build/data/2026_12_04_EiaD.meta.tsv.gz")
+# eiad_meta <- eiad_meta |> mutate(Source = case_when(Source == 'Immortalized Cell Line' ~ 'Cell Line',
+#                                                     Source == 'Primary culture' ~ 'Primary Culture',
+#                                        TRUE ~ Source))
+#eiad_meta |> write_tsv("~/git/EiaD_build/data/2026_12_04.01_EiaD.meta.tsv.gz")
+```
+
+
+```{r}
+eiad_meta |> glimpse()
+```
+
+
+```{r, fig.width=12, fig.height=15}
+library(ggh4x)
+library(patchwork)
+
+cap <- 100
+
+# ---- data ----
+plot_df <- eiad_meta %>% 
+ filter(Cohort != 'Body',
+         !Tissue %in% c("Adipose Tissue", "Bone","Bone Marrow", "Brain", "Colon",
+                        "Heart", "Kidney","Liver", "Lymph Node", "Small Intestine",
+                        "Spleen", "Thymus")) |> 
+  mutate(Sub_Tissue   = case_when(is.na(Sub_Tissue) ~ '', TRUE ~ Sub_Tissue), 
+         Source       = case_when(is.na(Source) ~ '', TRUE ~ Source), 
+         Age          = case_when(is.na(Age) ~ '', TRUE ~ Age),
+         Perturbation = case_when(is.na(Perturbation) ~ '', TRUE ~ 'Perturbed'),
+         Organism = case_when(Organism == 'Homo sapiens' ~ 'HS',
+                              TRUE ~ 'RN')) %>% 
+  group_by(Tissue, Organism, Source, Sub_Tissue, Age, Perturbation, study_accession) %>% 
+  summarise(`Sample Count` = n(), .groups = 'drop_last') %>% 
+  mutate(Tissue = case_when(grepl("Trab", Tissue) ~ 'TM', grepl("EyeLid", Tissue) ~ "Eye Lid", TRUE ~ Tissue),
+         Source = case_when(grepl("Primary", Source) ~ "P. Culture", TRUE ~ Source))
+
+long_rows <- plot_df %>% 
+  group_by(Tissue, Organism, Source, Sub_Tissue, Age, Perturbation) %>% 
+  summarise(total = sum(`Sample Count`), .groups = 'drop') %>% 
+  filter(total > cap)
+
+in_thr <- 0.88   # bars longer than cap * in_thr get the label inside
+
+totals <- plot_df %>% 
+  group_by(Tissue, Organism, Source, Sub_Tissue, Age, Perturbation) %>% 
+  summarise(total = sum(`Sample Count`), .groups = 'drop') %>% 
+  mutate(inside = total > cap * in_thr,
+         ypos   = pmin(total, cap),
+         label  = if_else(total > cap, paste0(total, " \u2192"), as.character(total)))
+
+# ---- nesting levels: Tissue > Organism > Source > Sub-tissue > Age > Perturbation ----
+hdr     <- c("Tissue", "Organism", "Source", "Sub-tissue", "Age", "Perturbation")
+lvl_col <- c("#F4C7C3", "#D9D9D9", "#FCE8B2", "#B7E1CD", "#C6DAFC", "#E1C9F0")
+
+# number of strips at each level (column order must match the facet order)
+combos <- plot_df %>% ungroup() %>% 
+  distinct(Tissue, Organism, Source, Sub_Tissue, Age, Perturbation)
+n_per_level <- sapply(1:6, function(k) nrow(distinct(combos, across(1:all_of(k)))))
+print(n_per_level)
+
+# ---- main plot ----
+p <- ggplot(plot_df, aes(x = '', y = `Sample Count`, fill = study_accession)) + 
+  facet_nested(Tissue + Organism + Source + Sub_Tissue + Age + Perturbation ~ ., 
+               scale = 'free', space = 'free', switch = 'y',
+               strip = strip_nested(
+                 size = "variable",
+                 background_y = elem_list_rect(
+                   fill = rep(lvl_col, times = n_per_level), colour = NA, linewidth = 0),
+                 text_y = elem_list_text(
+                   face  = rep(c("plain", "italic", rep("plain", 4)), times = n_per_level),
+                   angle = 0, size = 12))) + 
+  geom_bar(stat = 'identity') +
+   # labels outside (short bars)
+  geom_text(data = filter(totals, !inside), 
+            aes(x = '', y = ypos, label = label),
+            inherit.aes = FALSE, hjust = -0.2, colour = "black", size = 4) +
+  # labels inside (long / clipped bars)
+  geom_text(data = filter(totals, inside), 
+            aes(x = '', y = ypos, label = label),
+            inherit.aes = FALSE, hjust = 1.1, colour = "white", size = 4) +
+  xlab('') + 
+  coord_flip(ylim = c(0, cap), expand = FALSE) +
+  theme_minimal() + 
+  theme(strip.background = element_rect(colour = NA),
+        strip.text.y.left = element_text(angle = 0, size = 12),
+        text = element_text(size = 16),
+        strip.switch.pad.wrap = margin(0, 0, 0, 0),
+        plot.margin = margin(t = 5, r = 20, b = 5, l = 5),
+        legend.position = "none") +
+  scale_fill_manual(values = c(pals::alphabet(), pals::alphabet2(), pals::glasbey(), pals::trubetskoy()) %>% unname())
+
+# ---- key: Tissue | Organism | Source | Sub-tissue | Age | Perturbation ----
+scaler <- 0.2
+key <- tibble(
+  level = factor(hdr, levels = hdr),
+  xmin  = c(0.45, 1.5, 2.5, 3.5, 4.5, 5.5),
+  xmax  = c(1.5,  2.5, 3.5, 4.5, 5.5, 6.48) - scaler   # tweak the last value to taste
+) %>% 
+  mutate(x = (xmin + xmax) / 2) %>% 
+  ggplot(aes(fill = level, label = level)) +
+  geom_rect(aes(xmin = xmin, xmax = xmax, ymin = 0.6, ymax = 1.4)) +
+  geom_text(aes(x = x, y = 1), size = 4) +
+  scale_fill_manual(values = setNames(lvl_col, hdr)) +
+  scale_x_continuous(limits = c(0.44, 10), expand = c(0.035, 0)) +
+  theme_void() + theme(legend.position = "none")
+
+eiad_cohort_figure <- wrap_elements(full = key) / p + plot_layout(heights = c(0.02, 1))
+eiad_cohort_figure
+```
+
+
+```{r}
+tbl <- plot_df %>% 
+  ungroup() %>% 
+  group_by(Tissue, Organism, Source, Sub_Tissue, Age, Perturbation) %>% 
+  summarise(Studies  = n_distinct(study_accession),
+            Samples  = sum(`Sample Count`),
+            .groups = "drop") %>% 
+  arrange(Tissue, Source, Sub_Tissue, Age, Perturbation) %>% 
+  mutate(across(c(Source, Sub_Tissue, Age, Perturbation), ~ if_else(.x == "", "\u2014", .x))) %>% 
+  rename(`Sub-tissue` = Sub_Tissue)
+
+tbl
+```
