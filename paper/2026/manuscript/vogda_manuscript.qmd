@@ -49,7 +49,9 @@ csl: investigative-ophthalmology-and-visual-science.csl   # or american-medical-
 link-citations: true
 params:
   eiad_meta:   "~/git/EiaD_build/data/2026_12_04_EiaD.meta.tsv.gz"
+  eiad_2019: "~/git/vogda/paper/2026/data/iovs-60-08-01_s02.xls"
   sceiad_meta: "~/git/scEiaD_quant/sample_meta.scEiaD_v1.2026_03_18.01.tsv.gz"
+  sceiad_2019: "~/git/vogda/paper/2026/data/scEiaD_2022_03_22_metadata_filter.tsv.gz"
   data_dir:    "../analysis/data"
   fig_dir:     "../figures"
 format:
@@ -129,17 +131,21 @@ function depend on precisely regulated gene and transcript expression.
 
 <!-- P2: The public data landscape and its gaps. -->
 
-Thousands of ocular RNA-seq samples have been deposited in the Sequence
-Read Archive (SRA). The GTEx release V11 does not include eye tissues
-[@gtex2020], and large re-quantification efforts such as recount3 and
+The Genotype-Tissue Expression Portal (GTEx) since [start date] has held thousands
+of bulk RNA-seq samples across the body tissues (though omitting the eye) [@gtex2020]. 
+Large re-quantification efforts such as recount3 and
 ARCHS4 [@wilks2021recount3; @lachmann2018archs4],CELLxGENE
 \[needCitation\] along with NCBI's new RNA-seq gene feature counts
 [@ncbi2026counts], offer counts without curation of key factors like
-tissue, age, source, or perturbation.
+tissue, age, source, or perturbation. Likewise, while thousands 
+of ocular RNA-seq samples across hundreds of studies 
+have been deposited in the Sequence
+Read Archive (SRA) there is no standardization of the processing workflow or 
+curation of metata.
 
 <!-- P3: History of our resources. -->
 
-Since 2017 we have provided a series of resources which share curated
+Since 2017 we have provided a series of RNA-seq resources which share human curated
 metadata along with consistent bioinformatic processing in a easily
 accessible web format: eyeIntegration v0.6 [@bryan2018eyeintegration],
 the bulk Eye in a Disk (EiaD) v1.0 database and web app
@@ -168,8 +174,8 @@ for either use in our tooling or agentic queries.
 Here we present vogda (**V**isualization of **O**cular **G**enomics
 **DA**tasets) which brings together (1) EiaD 2026, a curated and
 uniformly processed collection of bulk RNA-seq from eye and body
-tissues; (2) an updated scEiaD; and (3) three visualization
-applications: geyser, scGeyser, and supeRwig. The resource can be found
+tissues; (2) scEiaD 2026, the analogous single cell collection; and (3) three R visualization
+libraries: geyser, scGeyser, and supeRwig. The resource can be found
 http://vogda.nei.nih.gov. As demonstrations, we use vogda to examine
 age-associated gene expression in adult retina and developmental changes
 in splice-junction usage between fetal and adult retina.
@@ -178,69 +184,77 @@ TODO: single cell something!
 
 # Methods
 
-## Identification and Curation of Ocular Bulk RNA-seq Studies
+## Identification and Curation of Ocular RNA-seq Studies
 
 The EiaD (Eye in a Disk) resource has been updated periodically since
-2017 by querying the SRA (Sequence Read Archive) and GEO (Gene
-Expression Omnibus). Each dataset ingress is hand-curated to add the
+2017 by querying the SRA (Sequence Read Archive), GEO (Gene
+Expression Omnibus), and PubMed. Each dataset ingress is hand-curated to add the
 following normalized sample categories (if available): Tissue,
 Sub_Tissue, Source, Perturbation, Age, Sex, Organism. We also use the
 NCBI SRA/GEO fields BioSample, run_accession, sample_accession,
 study_accession, study_title, study_abstract, sample_title,
 sample_attribute, region, and Library_Notes.
 
-The most recent query of SRA/GEO was done in December 2026. Two notable
+The most recent bulk RNA-seq query of SRA/GEO was done in December 2026. Two notable
 changes from last publication [@swamy2019eiad] is that we are now using
 samples that are non-wildtype (e.g. disease, mutation, stress) and we
-added our first non-human dataset (TODO rat citation). A full list of
-resources can be found in Supplementary File X.
+added our first non-human dataset (TODO rat citation). A full metadata
+the EiaD resource can be found in Supplementary File X.
 
-TODO: SRA/GEO search terms and date of the most recent query (cf. 2019
-IOVS Methods). Hand curation into the five-category metadata schema:
-Tissue, Sub_Tissue, Source, Age, and Perturbation. Link PubMed records
-to studies via NCBI E-utilities (BioProject → PMID;
-`analysis/find_citations.R`). Body-tissue reference samples from GTEx
-[@gtex2020]. Retina AMD samples from Ratnapriya et al.
-[@ratnapriya2019].
+The single cell EiaD (scEiaD) resource has been updated since the 2023 release
+with a similar set of querying used above. The metadata curation, where possible,
+pulls the author cell type labels, the single cell technology (e.g. 10x v2), the
+capture method (nucleus or cell), perturbation, source, tissue, study_accession, 
+organ, age, and sex. 
+
+TODO: link citations to each study
 
 ## Bulk RNA-seq Quantification
 
-TODO: Salmon quantification [@patro2017salmon] against GENCODE
-v\[47/48\] [@frankish2023gencode] in a Snakemake workflow
-[@molder2021snakemake] (github.com/davemcg/EiaD_build). Base-pair
-coverage (BigWig) and splice-junction counts from the recount3/monorail
-pipeline [@wilks2021recount3] wrapped in Snakerail
-(github.com/davemcg/Snakerail). Data are stored as HDF5-backed
-SummarizedExperiment objects.
+Salmon quantification [@patro2017salmon] of bulk RNA-seq is done with GENCODE
+v47 [@frankish2023gencode] in a Snakemake workflow
+[@molder2021snakemake] (github.com/davemcg/EiaD_build). For the 2027 release 
+of vogda, we add base pair level coverage (BigWig), exon level counts, and splice junction counts
+from STAR. Data are made available as HDF5-backed
+SummarizedExperiment objects and count matrices with matched sample matrices.
 
 ## Quality Control, Outlier Detection, and Sex Prediction
 
-TODO: Outlier detection by projecting samples into a reference PCA space
-with metamoRph (github.com/davemcg/metamoRph) and transferring labels.
-Sex predicted from X- and Y-linked expression scores (`Xscore`,
-`Yscore`, `Sex_Score` → `sex_predict`); describe genes, model, and
-agreement with reported sex. Detecting sample swaps.
+Outlier detection is done by projecting samples into a reference PCA space
+with metamoRph (github.com/davemcg/metamoRph) and inferring tissue labels. Samples
+that cluster apart from their tissues are removed. Sex is inferred from 
+X- and Y-linked expression scores.
 
-## Identification and Curation of Ocular scRNA-seq Studies
+TODO: find samples that were removed....and put back in?????
+- I've just been "pruning" fail QC over time....
+- but I have kept a record of cohort metadata over time...
 
-TODO: search strategy, inclusion criteria, and metadata (tissue, source,
-capture type: cell vs nucleus, technology) (cf. GigaScience 2021; TVST
-2023 "Metadata Curation").
 
 ## Single-Cell Quantification, Quality Control, and Cell Type Labeling
 
-TODO: kallisto\|bustools quantification [@melsted2021kb]; CellBender for
+Single cell RNA-seq samples were identified in a similar manner as the bulk RNA-seq
+samples. The pipeline is adapted from our work in [cite]. Briefly, we use kallisto\|bustools 
+quantification [@melsted2021kb]; CellBender for
 empty-droplet detection and ambient RNA removal
 [@fleming2023cellbender]; filtering on mitochondrial fraction and
 minimum genes/features; solo doublet removal [@bernstein2020solo];
 species-level scVI/scANVI models [@lopez2018scvi; @xu2021scanvi] for
 label transfer (github.com/davemcg/scEiaD_quant;
-github.com/davemcg/scEiaD_modeling); manual cell type review.
+github.com/davemcg/scEiaD_modeling).
+
+## mgif 
+
+The many genes in folder (mgif) format is designed to allow for small n gene
+information pulls without downloading huge databases or requiring a server
+to run an API. Making a single gene query only requires pulling the cell 
+metadata file (required to get information like cell type and UMAP values), 
+the gene name file, and the single gene by cell expression value. The specifications
+for the format can be found here: https://github.com/davemcg/mgif/blob/main/SPEC.md.
 
 ## Visualization Applications
 
-All three applications are R/Shiny packages [@shiny] that run on a
-laptop or on a server. TODO: deployment details (internal / public URL).
+All three applications are R/Shiny packages [@shiny] that can either be run on a
+personal computer or be deployed on a server to be used via a web browser. 
 
 **geyser.** Box plots and heatmaps of gene or transcript expression from
 any SummarizedExperiment, grouped by user-chosen sample metadata
@@ -249,8 +263,7 @@ config"). Version 1.6 adds `geo_to_se()`, which builds a
 SummarizedExperiment from NCBI RNA-seq gene feature counts for any GEO
 series [@ncbi2026counts].
 
-**scGeyser.** TODO: supported input formats, including the new `mgif`
-format (define it); pseudobulk versus cell-level views [@scgeyser].
+**scGeyser.** Support Seurat, SingleCellExperiment, mgif, 
 
 **supeRwig.** Per-sample BigWig coverage [@lawrence2009rtracklayer] and
 splice-junction views across large cohorts, with sample filtering driven
@@ -258,10 +271,6 @@ by an HDF5-backed SummarizedExperiment and GENCODE annotation
 [@superwig]. TODO: scripting mode.
 
 ## Programmatic Access for Scripting and AI Agents
-
-TODO (not built yet): REST endpoints (e.g., plumber [@plumber]) and/or a
-Model Context Protocol server [@mcp] so that scripts and LLM assistants
-can query expression.
 
 ## Differential Expression, Transcript Usage, and Splice-Junction Testing
 
@@ -295,9 +304,13 @@ supplementary file.
 EiaD 2026 contains `r fmt(n_eiad$eye_samples)` ocular samples and
 `r fmt(n_eiad$body_samples)` body samples (`r n_eiad$body_tissues`
 tissues), covering `r n_eiad$organisms` species (@tbl-eiad-summary;
-@fig-eiad-cohort). TODO: compare with EiaD 2019 (835 eye samples, 46
+@fig-eiad-cohort). 
+
+TODO: compare with EiaD 2019 (835 eye samples, 46
 studies) [@swamy2019eiad]; new tissues and sources; diversity (sex, age,
 ancestry).
+
+We 
 
 ```{r}
 #| label: tbl-eiad-summary
