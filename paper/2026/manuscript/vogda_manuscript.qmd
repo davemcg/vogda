@@ -155,10 +155,10 @@ cells [@swamy2023plae].
 
 <!-- P4: Motivation for vogda: modular tools that work on standard containers. -->
 
-Each of those existing resources was a single web application tied to a
-single dataset. Each web application provided multiple custom
+Each of those existing resources was a web application tied to a
+custom dataset. Each web application provided multiple custom
 visualization tools tied to the dataset. Adding new visualizations
-required rewriting both the app and the underlying databases and it was
+required rewriting both the app and often the underlying databases. It was
 impractical for outside users to add their own data to the resources.
 The **V**isualization of **O**cular **G**enomic **DA**tasets resource
 (https://vogda.nei.nih.gov) uses smaller, more portable databases. All
@@ -180,7 +180,7 @@ http://vogda.nei.nih.gov. As demonstrations, we use vogda to examine
 age-associated gene expression in adult retina and developmental changes
 in splice-junction usage between fetal and adult retina.
 
-TODO: single cell something!
+TODO: single cell analyze something...not sure what right now. Low priority.
 
 # Methods
 
@@ -207,7 +207,7 @@ pulls the author cell type labels, the single cell technology (e.g. 10x v2), the
 capture method (nucleus or cell), perturbation, source, tissue, study_accession, 
 organ, age, and sex. 
 
-TODO: link citations to each study
+TODO: link citations to each study.......
 
 ## Bulk RNA-seq Quantification
 
@@ -218,16 +218,16 @@ of vogda, we add base pair level coverage (BigWig), exon level counts, and splic
 from STAR. Data are made available as HDF5-backed
 SummarizedExperiment objects and count matrices with matched sample matrices.
 
-## Quality Control, Outlier Detection, and Sex Prediction
+## Bulk Quality Control, Outlier Detection, and Sex Prediction
 
 Outlier detection is done by projecting samples into a reference PCA space
 with metamoRph (github.com/davemcg/metamoRph) and inferring tissue labels. Samples
 that cluster apart from their tissues are removed. Sex is inferred from 
 X- and Y-linked expression scores.
 
-TODO: find samples that were removed....and put back in?????
-- I've just been "pruning" fail QC over time....
-- but I have kept a record of cohort metadata over time...
+TODO: find samples that were removed....and put them back in?????
+- I've just been "pruning" failed QC over time....
+- but I have kept a record of the eiad full cohort metadata over time...so I can compare/contrast over time?
 
 
 ## Single-Cell Quantification, Quality Control, and Cell Type Labeling
@@ -241,6 +241,8 @@ minimum genes/features; solo doublet removal [@bernstein2020solo];
 species-level scVI/scANVI models [@lopez2018scvi; @xu2021scanvi] for
 label transfer (github.com/davemcg/scEiaD_quant;
 github.com/davemcg/scEiaD_modeling).
+
+TODO: compare / contrast changes from our 2023 paper
 
 ## mgif 
 
@@ -263,25 +265,25 @@ config"). Version 1.6 adds `geo_to_se()`, which builds a
 SummarizedExperiment from NCBI RNA-seq gene feature counts for any GEO
 series [@ncbi2026counts].
 
-**scGeyser.** Support Seurat, SingleCellExperiment, mgif, 
+**scGeyser.** Support Scanpy (h5ad), Seurat, SingleCellExperiment, and mgif. scGeyser
+provides UMAP views for gene expression and metadata views, dot plots for many 
+genes by metadata fields (e.g. cell type), boxplot / violin plots, and rich table
+summaries.
 
 **supeRwig.** Per-sample BigWig coverage [@lawrence2009rtracklayer] and
 splice-junction views across large cohorts, with sample filtering driven
 by an HDF5-backed SummarizedExperiment and GENCODE annotation
-[@superwig]. TODO: scripting mode.
+[@superwig].
 
 ## Programmatic Access for Scripting and AI Agents
 
-## Differential Expression, Transcript Usage, and Splice-Junction Testing
+Via mgif.
 
-TODO: edgeR v4 quasi-likelihood framework [@chen2025edger4]. *Adult
-retina aging:* design `~ study + sex + age_decade` (logFC per 10 years);
-studies with no within-study age range removed (SRP331221, SRP107937);
-held-out directional check. *Fetal vs adult retina:* study × Age
-pseudobulk with study as the unit of replication; differential
-transcript usage and junction usage via `diffSpliceDGE`; organoid/ESC
-grouped with fetal, with a fetal-tissue-only dPSI sensitivity check. FDR
-\< 0.05 throughout.
+## Bulk RNA-seq Differential Expression, Transcript Usage, and Splice-Junction Testing
+
+TODO: describe how we did a deep dive on fetal retina vs adult retina (junction, transcript, diff testing).
+
+TODO: Adult retina aging test 
 
 ## Manuscript as Code and Reproducibility
 
@@ -310,7 +312,6 @@ TODO: compare with EiaD 2019 (835 eye samples, 46
 studies) [@swamy2019eiad]; new tissues and sources; diversity (sex, age,
 ancestry).
 
-We 
 
 ```{r}
 #| label: tbl-eiad-summary
@@ -345,20 +346,17 @@ eiad_eye |>
 
 scEiaD contains `r fmt(n_sceiad$samples)` samples from
 `r n_sceiad$studies` studies, covering `r n_sceiad$tissues` tissues and
-`r n_sceiad$techs` technologies. TODO: cell and cell type counts; change
-since PLAE 2023 [@swamy2023plae]; cell versus nucleus capture.
+`r n_sceiad$techs` technologies. TODO: cell and cell type counts; changes
+since PLAE 2023 [@swamy2023plae]
 
 ## A Reproducible Workflow Detects Mislabeled and Low-Quality Bulk Samples
 
-TODO: number of samples removed as outliers and examples of sample
-swaps. Predicted sex: `r fmt(n_eiad$female)` female and
-`r fmt(n_eiad$male)` male ocular samples; agreement with reported sex in
-\[N\]/\[N\] samples.
+TODO: text. Also describe adding Sex info.
 
 ## Single-Cell Processing Removes Doublets and Ambient RNA and Assigns Consistent Cell Type Labels
 
 TODO: cells removed at each QC step (Supplementary Fig.), doublet rate,
-and label transfer accuracy.
+and label transfer accuracy. Also provide the scVI models for outside people usage.
 
 ## geyser, scGeyser, and supeRwig Provide Complementary Views of Ocular Expression
 
@@ -395,7 +393,7 @@ age_diff <- readRDS(file.path(params$data_dir, "eiad_retina_adult_age.diff.20261
 ## Sex-Biased Expression in Ocular Tissues
 
 TODO: genes with sex differences unique to retina, RPE, or cornea
-compared with other tissues.
+compared with other tissues. Haven't designed this test yet....maybe interesting?
 
 ## supeRwig Reveals Developmental Splice-Junction Switching in the Retina
 
