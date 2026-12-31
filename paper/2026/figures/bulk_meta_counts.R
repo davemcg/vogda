@@ -1,6 +1,6 @@
 library(tidyverse) 
 
-meta <- data.table::fread("~/git/EiaD_build/data/2026_05_28_EiaD.meta.tsv.gz")
+meta <- data.table::fread("~/git/EiaD_build/data/2026_12_04.01_EiaD.meta.tsv.gz")
 
 meta |> 
   group_by(Cohort, Tissue) |> 
@@ -25,6 +25,6 @@ meta |>
   ggplot(aes(y = Tissue, x = Count, fill = study_accession)) + 
   geom_col() +
   cowplot::theme_minimal_grid() +
-  scale_fill_manual(values = c(pals::alphabet2(),pals::okabe(), pals::alphabet(), pals::trubetskoy()) |> unname()) +
-  scale_color_manual(values = c(pals::alphabet2(),pals::okabe(), pals::alphabet(), pals::trubetskoy()) |> unname()) +
+  scale_fill_manual(values = c(pals::alphabet2(),pals::okabe(), pals::alphabet(), pals::trubetskoy(), pals::watlington()) |> unname()) +
+  scale_color_manual(values = c(pals::alphabet2(),pals::okabe(), pals::alphabet(), pals::trubetskoy(), pals::watlington()) |> unname()) +
   theme(legend.position = 'none')
